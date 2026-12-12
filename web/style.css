@@ -1,0 +1,24 @@
+:root{color-scheme:light;--bg:#f6f6f4;--surface:#fff;--border:#e2e2de;--text:#191919;--text2:#666;--s1:#257de0;--s2:#f47230;--grid:#ecece8;--good:#008a17;--bad:#c9302c;--idle:#d9d9d4}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#111;--surface:#191919;--border:#333;--text:#efefef;--text2:#9c9c9c;--s1:#338ced;--s2:#e76624;--grid:#2a2a2a;--good:#0aac23;--bad:#eb6263;--idle:#3a3a3a}}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--text)}
+header{display:flex;gap:16px;align-items:center;padding:10px 18px;border-bottom:1px solid var(--border);background:var(--surface);position:sticky;top:0;z-index:5}
+header b{font-size:15px}
+header a{color:var(--text2);text-decoration:none;padding:4px 8px;border-radius:6px}
+header a.on{color:var(--text);background:var(--bg)}
+header .sp{flex:1}
+input,textarea,select,button{font:inherit;color:inherit;background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:6px 8px}
+button{cursor:pointer}button.primary{background:var(--s1);border-color:var(--s1);color:#fff}
+button:disabled{opacity:.5;cursor:default}
+.muted{color:var(--text2)}.small{font-size:12px}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:12px 14px}
+.card h3{margin:0 0 8px;font-size:13px;font-weight:600}
+.num{font-variant-numeric:tabular-nums}
+table{border-collapse:collapse;width:100%}th,td{padding:4px 8px;text-align:right;border-bottom:1px solid var(--grid);white-space:nowrap}
+th{font-weight:600;color:var(--text2);font-size:12px}td:first-child,th:first-child{text-align:left}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:middle}
+#tip{position:fixed;pointer-events:none;background:var(--text);color:var(--surface);padding:4px 8px;border-radius:6px;font-size:12px;display:none;z-index:20;white-space:pre}
+#login{position:fixed;inset:0;background:var(--bg);z-index:50;display:grid;place-items:center}
+#login form{width:min(380px,90vw);display:grid;gap:10px;padding:22px}
+#login h2{margin:0}.err{color:var(--bad)}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.92em}

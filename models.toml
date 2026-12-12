@@ -1,0 +1,134 @@
+# name -> source. sha256 is the LFS hash published by Hugging Face; scripts/fetch.sh verifies the download against it.
+# Generated 2026-12-12 from the HF API; edit by hand to add models.
+
+["qwen3.5-0.8b"]
+repo = "unsloth/Qwen3.5-0.8B-GGUF"
+file = "Qwen3.5-0.8B-Q4_K_M.gguf"
+revision = "6ab461498e2023f6e3c1baea90a8f0fe38ab64d0"
+sha256 = "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517"
+size_gb = 0.53
+params = "0.8B dense"
+licence = "apache-2.0"
+ctx = 8192
+notes = "draft model / speed probe"
+
+["qwen3.5-2b"]
+repo = "unsloth/Qwen3.5-2B-GGUF"
+file = "Qwen3.5-2B-Q4_K_M.gguf"
+revision = "f6d5376be1edb4d416d56da11e5397a961aca8ae"
+sha256 = "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223"
+size_gb = 1.28
+params = "2B dense"
+licence = "apache-2.0"
+ctx = 8192
+notes = "hybrid thinking (enable_thinking)"
+
+["qwen3.5-4b"]
+repo = "unsloth/Qwen3.5-4B-GGUF"
+file = "Qwen3.5-4B-Q4_K_M.gguf"
+revision = "e87f176479d0855a907a41277aca2f8ee7a09523"
+sha256 = "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"
+size_gb = 2.74
+params = "4B dense"
+licence = "apache-2.0"
+ctx = 8192
+notes = "hybrid thinking (enable_thinking)"
+
+["qwen3.5-9b"]
+repo = "unsloth/Qwen3.5-9B-GGUF"
+file = "Qwen3.5-9B-Q4_K_M.gguf"
+revision = "3885219b6810b007914f3a7950a8d1b469d598a5"
+sha256 = "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8"
+size_gb = 5.68
+params = "9B dense"
+licence = "apache-2.0"
+ctx = 8192
+notes = "hybrid thinking (enable_thinking)"
+
+["phi-4-mini-instruct"]
+repo = "bartowski/microsoft_Phi-4-mini-instruct-GGUF"
+file = "microsoft_Phi-4-mini-instruct-Q4_K_M.gguf"
+revision = "7ff82c2aaa4dde30121698a973765f39be5288c0"
+sha256 = "01999f17c39cc3074afae5e9c539bc82d45f2dd7faa3917c66cbef76fce8c0c2"
+size_gb = 2.49
+params = "3.8B dense"
+licence = "mit"
+ctx = 8192
+notes = "no thinking mode"
+
+["phi-4-mini-reasoning"]
+repo = "bartowski/microsoft_Phi-4-mini-reasoning-GGUF"
+file = "microsoft_Phi-4-mini-reasoning-Q4_K_M.gguf"
+revision = "519790c46093945c24bed49875702ad9126c721c"
+sha256 = "ce8becd58f350d8ae0ec3bbb201ab36f750ffab17ab6238f39292d12ab68ea06"
+size_gb = 2.49
+params = "3.8B dense"
+licence = "mit"
+ctx = 8192
+notes = "always reasons (<think>)"
+
+["gemma-4-e4b"]
+repo = "unsloth/gemma-4-E4B-it-GGUF"
+file = "gemma-4-E4B-it-Q4_K_M.gguf"
+revision = "bfc15c382204943c3a8fff0c750b94ae2364d7a3"
+sha256 = "85a896a047553e842f25297ee5b031d64ff30147d9c4af17b1e4b394cd1fab87"
+size_gb = 4.98
+params = "E4B (effective 4B)"
+licence = "apache-2.0"
+ctx = 8192
+notes = "hybrid thinking"
+
+["ministral-3-3b-instruct"]
+repo = "mistralai/Ministral-3-3B-Instruct-2512-GGUF"
+file = "Ministral-3-3B-Instruct-2512-Q4_K_M.gguf"
+revision = "eb599d408350ea2bb60452cb86be7c7b2fc28227"
+sha256 = "9ed150d4367e68df0ac8e1540f6ddc65b42d0ee26378329d1ecbca60f93fc5f8"
+size_gb = 2.15
+params = "3B dense"
+licence = "apache-2.0"
+ctx = 8192
+notes = "no thinking"
+
+["ministral-3-3b-reasoning"]
+repo = "mistralai/Ministral-3-3B-Reasoning-2512-GGUF"
+file = "Ministral-3-3B-Reasoning-2512-Q4_K_M.gguf"
+revision = "b432f0a2c144af8a1937b06e2ea7f75ebb4d0b31"
+sha256 = "7e9516cc01a039bb3e2d41227cdf388849bc1c942c4624c84567b1684cd9c0fc"
+size_gb = 2.15
+params = "3B dense"
+licence = "apache-2.0"
+ctx = 8192
+notes = "always reasons ([THINK])"
+
+["lfm2.5-8b-a1b"]
+repo = "LiquidAI/LFM2.5-8B-A1B-GGUF"
+file = "LFM2.5-8B-A1B-Q4_K_M.gguf"
+revision = "49c14831707011e64d70b2ebd8462ba08d608434"
+sha256 = "4923ec14f06b968b74d663e5949867d2d9c3bf13a20b8be1a9f9af39989b2bb0"
+size_gb = 5.16
+params = "8B MoE, ~1B active"
+licence = "other (LFM Open License)"
+ctx = 8192
+notes = "check template"
+
+["granite-4.1-8b"]
+repo = "ibm-granite/granite-4.1-8b-GGUF"
+file = "granite-4.1-8b-Q4_K_M.gguf"
+revision = "865b82c2e7970d82e3731278c88c57ae7138359c"
+sha256 = "ed902ac9eb6adce5a90c6a08c8ea201b50e23fdc5976d1cd0362006afac5309e"
+size_gb = 5.35
+params = "8B dense"
+licence = "apache-2.0"
+ctx = 8192
+notes = "no thinking by default"
+
+["gemma-4-26b-a4b"]
+repo = "unsloth/gemma-4-26B-A4B-it-GGUF"
+file = "gemma-4-26B-A4B-it-UD-IQ4_XS.gguf"
+revision = "c099eb48e663fd284577b04978a94ffccb261841"
+sha256 = "babd1e389d386352f71600765d37390f7dc993fbfad6725caccf996ffe34aecf"
+size_gb = 13.60
+params = "26B MoE, ~4B active"
+licence = "apache-2.0"
+ctx = 8192
+notes = "hybrid thinking; 13.6 GB file"

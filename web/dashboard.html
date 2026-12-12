@@ -1,0 +1,99 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>local-llm performance</title><link rel="stylesheet" href="/static/style.css">
+<style>
+main{max-width:1280px;margin:0 auto;padding:14px 18px 40px;display:grid;gap:12px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.tile .v{font-size:24px;font-weight:600;font-variant-numeric:tabular-nums}.tile .l{font-size:12px;color:var(--text2)}
+.tile .s{font-size:11px;color:var(--text2)}
+.row{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:12px}
+svg{display:block;width:100%;height:150px}
+svg text{fill:var(--text2);font-size:10px}
+.cores{display:grid;grid-template-columns:repeat(8,1fr);gap:8px;align-items:end;height:150px}
+.core{display:flex;flex-direction:column;align-items:center;height:100%;justify-content:flex-end;gap:3px}
+.core .bar{width:60%;background:var(--idle);border-radius:4px 4px 0 0;min-height:2px}
+.core.llm .bar{background:var(--s1)}
+.core .n{font-size:11px;color:var(--text2)}.core .p{font-size:11px;font-variant-numeric:tabular-nums}
+.legend{font-size:12px;color:var(--text2);margin-top:6px}
+.sw{display:inline-block;width:10px;height:10px;border-radius:2px;margin:0 4px 0 10px;vertical-align:middle}
+.tblwrap{overflow-x:auto;max-height:420px;overflow-y:auto}
+.ok{color:var(--good)}.err{color:var(--bad)}
+</style></head><body>
+<header><b>local-llm</b><a href="/chat">Chat</a><a class="on" href="/dashboard">Performance</a><span class="sp"></span>
+<span id="state" class="muted small"></span><a href="#" id="logout">Sign out</a></header>
+<main>
+<div class="tiles" id="tiles"></div>
+<div class="row">
+ <div class="card"><h3>CPU use per core, now (%)</h3><div class="cores" id="cores"></div>
+  <div class="legend"><span class="sw" style="background:var(--s1);margin-left:0"></span>cores the LLM is pinned to<span class="sw" style="background:var(--idle)"></span>other cores (other projects)</div></div>
+ <div class="card"><h3>Mean CPU of the LLM core set, last 2 min (%)</h3><svg id="c_cpu"></svg></div>
+ <div class="card"><h3>Requests in flight (line) and queued (bars), last 2 min</h3><svg id="c_slots"></svg></div>
+</div>
+<div class="row">
+ <div class="card"><h3>Decode speed per request (tokens/s), last 60 requests</h3><svg id="c_dec"></svg></div>
+ <div class="card"><h3>Prefill speed per request (tokens/s), last 60 requests</h3><svg id="c_pre"></svg></div>
+ <div class="card"><h3>Time to first token per request (s), last 60 requests</h3><svg id="c_ttft"></svg></div>
+</div>
+<div class="row">
+ <div class="card"><h3>Resident memory of the LLM stack, last 2 min (GB; cap 16)</h3><svg id="c_rss"></svg></div>
+</div>
+<div class="card"><h3>Request history (newest first; metadata only, no prompt text is stored)</h3>
+ <div class="tblwrap"><table id="hist"><thead><tr><th>#</th><th>started</th><th>status</th><th>mode</th><th>prompt tok</th><th>cached</th><th>output tok</th><th>prefill tok/s</th><th>decode tok/s</th><th>TTFT s</th><th>queue s</th><th>total s</th></tr></thead><tbody></tbody></table></div></div>
+</main><div id="tip"></div>
+<script src="/static/common.js"></script>
+<script>
+const $=id=>document.getElementById(id), tip=$('tip');
+$('logout').onclick=e=>{e.preventDefault();LLM.logout()};
+const f=(x,d=1)=>x==null?'–':(+x).toFixed(d), gb=b=>b/1073741824;
+function showTip(e,t){tip.textContent=t;tip.style.display='block';tip.style.left=Math.min(e.clientX+12,innerWidth-200)+'px';tip.style.top=(e.clientY+12)+'px'}
+function hideTip(){tip.style.display='none'}
+// Minimal SVG chart: one series, one y axis from 0. pts=[{x,y,label}], kind line|dots|bars.
+function chart(svg,pts,o={}){
+ const W=svg.clientWidth||400,H=150,L=34,R=8,T=8,B=16; svg.setAttribute('viewBox',`0 0 ${W} ${H}`);
+ const ys=pts.map(p=>p.y).filter(v=>v!=null); let ymax=Math.max(o.ymin||1,...ys,...(o.extra||[]).map(p=>p.y)); ymax=o.ymax||ymax*1.1;
+ const n=Math.max(pts.length,o.n||2), X=i=>L+(W-L-R)*(n<2?0.5:i/(n-1)), Y=v=>T+(H-T-B)*(1-v/ymax);
+ let s=''; for(const g of [0,.5,1]){const y=Y(ymax*g);s+=`<line x1="${L}" x2="${W-R}" y1="${y}" y2="${y}" stroke="var(--grid)"/><text x="${L-4}" y="${y+3}" text-anchor="end">${(ymax*g).toFixed(ymax<10?1:0)}</text>`}
+ if(o.cap!=null){const y=Y(o.cap);s+=`<line x1="${L}" x2="${W-R}" y1="${y}" y2="${y}" stroke="var(--bad)" stroke-dasharray="4 3"/><text x="${W-R}" y="${y-3}" text-anchor="end">cap ${o.cap}</text>`}
+ const col=o.color||'var(--s1)';
+ if(o.extra){const bw=Math.max(1,(W-L-R)/n-1);o.extra.forEach((p,i)=>{if(p.y>0)s+=`<rect x="${X(i)-bw/2}" y="${Y(p.y)}" width="${bw}" height="${Y(0)-Y(p.y)}" fill="var(--s2)"/>`})}
+ if(o.kind==='dots'){pts.forEach((p,i)=>{if(p.y!=null)s+=`<circle cx="${X(i)}" cy="${Y(p.y)}" r="4" fill="${col}" stroke="var(--surface)" stroke-width="2"/>`})}
+ else{let d='',pen=false;pts.forEach((p,i)=>{if(p.y==null){pen=false;return}d+=(pen?'L':'M')+X(i).toFixed(1)+' '+Y(p.y).toFixed(1);pen=true});s+=`<path d="${d}" fill="none" stroke="${col}" stroke-width="2" stroke-linejoin="round"/>`}
+ if(!pts.length)s+=`<text x="${W/2}" y="${H/2}" text-anchor="middle">no data yet</text>`;
+ s+=`<line id="xh" y1="${T}" y2="${H-B}" stroke="var(--text2)" stroke-width="1" visibility="hidden"/>`;
+ if(o.xl)s+=`<text x="${L}" y="${H-3}">${o.xl[0]}</text><text x="${W-R}" y="${H-3}" text-anchor="end">${o.xl[1]}</text>`;
+ svg.innerHTML=s;
+ svg.onmousemove=e=>{if(!pts.length)return;const r=svg.getBoundingClientRect(),x=(e.clientX-r.left)*W/r.width;
+  const i=Math.max(0,Math.min(pts.length-1,Math.round((x-L)/(W-L-R)*(n-1))));const p=pts[i];if(!p)return;
+  const xh=svg.querySelector('#xh');xh.setAttribute('x1',X(i));xh.setAttribute('x2',X(i));xh.setAttribute('visibility','visible');showTip(e,p.label)};
+ svg.onmouseleave=()=>{hideTip();const xh=svg.querySelector('#xh');xh&&xh.setAttribute('visibility','hidden')};
+}
+function tile(l,v,s=''){return `<div class="card tile"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${s}</div></div>`}
+async function tick(){
+ if(document.getElementById('login'))return;
+ let d; try{const r=await LLM.api('/stats?seconds=120'); d=await r.json()}catch(e){if(e.message!=='unauthorized')$('state').textContent='gateway unreachable';return}
+ const LC=d.llm_cores, mc=s=>LC.reduce((x,i)=>x+(s.cpu[i]||0),0)/LC.length;
+ const b=d.backend, S=d.samples, last=S[S.length-1]||{cpu:[]}, a=d.avg_last20;
+ $('state').innerHTML=b.up?'<span class="dot" style="background:var(--good)"></span>backend up · '+d.mode+' mode':'<span class="dot" style="background:var(--bad)"></span>backend down';
+ const rss=last.rss_backend!=null?gb(last.rss_backend+last.rss_gateway):null;
+ $('tiles').innerHTML=tile('Model',`<span style="font-size:14px">${b.model||'–'}</span>`,b.n_ctx?`${b.n_ctx} ctx tokens per slot`:'')
+  +tile('Active slots',`${b.processing} / ${b.slots_total??'–'}`,`${d.inflight.length} in flight at the gateway`)
+  +tile('Queue depth',d.queue_depth,'requests waiting for a slot')
+  +tile('Decode',f(a.decode_tps)+' <span class="l">tok/s</span>','mean of last 20 requests')
+  +tile('Prefill',f(a.prefill_tps)+' <span class="l">tok/s</span>','mean of last 20 requests')
+  +tile('Time to first token',f(a.ttft_s,2)+' <span class="l">s</span>','mean of last 20 requests')
+  +tile('LLM stack RAM',f(rss,2)+' <span class="l">GB</span>','server + gateway resident, cap 16')
+  +tile('System RAM free',last.mem_avail?f(gb(last.mem_avail),1)+' <span class="l">GB</span>':'–',last.mem_total?'of '+f(gb(last.mem_total),1)+' GB total':'')
+  +tile('Requests',d.totals.requests,`${d.totals.errors} errors (since gateway start)`);
+ $('cores').innerHTML=last.cpu.map((p,i)=>`<div class="core ${LC.includes(i)?'llm':''}" title="core ${i}: ${p}%"><div class="p">${Math.round(p)}</div><div class="bar" style="height:${Math.max(1,p*0.75)}%"></div><div class="n">${i}</div></div>`).join('');
+ const hh=t=>new Date(t*1000).toLocaleTimeString();
+ chart($('c_cpu'),S.map(s=>({y:mc(s),label:hh(s.t)+'\nLLM cores '+LC.join(',')+' mean '+f(mc(s))+'%\nper core '+s.cpu.map(c=>Math.round(c)).join(' ')})),{ymax:100,n:120,xl:['-2 min','now']});
+ chart($('c_slots'),S.map(s=>({y:s.inflight,label:hh(s.t)+'\nin flight '+s.inflight+'\nqueued '+s.deferred})),{ymax:Math.max(4,b.slots_total||4,...S.map(s=>s.inflight)),n:120,extra:S.map(s=>({y:s.deferred})),xl:['-2 min','now']});
+ chart($('c_rss'),S.map(s=>({y:gb(s.rss_backend+s.rss_gateway),label:hh(s.t)+'\nserver '+f(gb(s.rss_backend),2)+' GB\ngateway '+f(gb(s.rss_gateway),2)+' GB'})),{ymax:17,cap:16,n:120,xl:['-2 min','now']});
+ const R=d.requests.filter(r=>r.status===200).slice(0,60).reverse();
+ const lab=r=>`#${r.id} ${hh(r.t_start)}\nin ${r.prompt_tokens} / out ${r.completion_tokens} tok\ndecode ${f(r.decode_tps)} · prefill ${f(r.prefill_tps)} tok/s\nTTFT ${f(r.ttft_s,2)} s`;
+ chart($('c_dec'),R.map(r=>({y:r.decode_tps,label:lab(r)})),{kind:'dots',xl:['older','newest']});
+ chart($('c_pre'),R.map(r=>({y:r.prefill_tps,label:lab(r)})),{kind:'dots',color:'var(--s2)',xl:['older','newest']});
+ chart($('c_ttft'),R.map(r=>({y:r.ttft_s,label:lab(r)})),{kind:'dots',xl:['older','newest']});
+ $('hist').tBodies[0].innerHTML=d.requests.map(r=>`<tr><td>${r.id}</td><td>${hh(r.t_start)}</td><td class="${r.status===200?'ok':'err'}" title="${(r.error||'').replace(/"/g,'&quot;')}">${r.status===200?'ok':'error '+r.status}</td><td>${r.stream?'stream':'json'}</td><td class="num">${r.prompt_tokens??'–'}</td><td class="num">${r.cached_tokens??'–'}</td><td class="num">${r.completion_tokens??'–'}</td><td class="num">${f(r.prefill_tps)}</td><td class="num">${f(r.decode_tps)}</td><td class="num">${f(r.ttft_s,2)}</td><td class="num">${f(r.queue_s,2)}</td><td class="num">${f(r.total_s,1)}</td></tr>`).join('');
+}
+(async()=>{if(!await LLM.ensure())return;tick();setInterval(tick,1000)})();
+</script></body></html>
