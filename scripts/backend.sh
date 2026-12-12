@@ -44,11 +44,13 @@ setsid nohup "$ROOT/scripts/memguard.sh" "$(cat "$ROOT/run/server.pid")" "$MEM_C
   >/dev/null 2>&1 < /dev/null &
 echo "$name" > "$ROOT/run/server.model"
 
-for i in $(seq 1 120); do
+LOAD_TIMEOUT_S=${LOAD_TIMEOUT_S:-360}
+for i in $(seq 1 "$LOAD_TIMEOUT_S"); do
   if curl -fsS -o /dev/null "http://$HOST:$BACKEND_PORT/health" 2>/dev/null; then
     echo "loaded $name on cores $CORES ($THREADS threads, $PARALLEL slots x $CTX_PER_SLOT ctx); log: $log"; exit 0
   fi
   kill -0 "$(cat "$ROOT/run/server.pid")" 2>/dev/null || { echo "llama-server exited; see $log"; tail -5 "$log"; exit 1; }
   sleep 1
 done
-echo "llama-server not healthy after 120 s; see $log"; exit 1
+echo "llama-server not healthy after $LOAD_TIMEOUT_S s; stopping it; see $log"
+"$ROOT/scripts/stop.sh" >/dev/null 2>&1; exit 1

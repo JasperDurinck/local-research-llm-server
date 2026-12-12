@@ -25,7 +25,7 @@ KEY = Path(os.environ.get("LLM_KEYFILE", Path.home() / ".config/local-llm/key"))
 BACKEND = os.environ.get("LLM_BACKEND", "http://127.0.0.1:8081")
 REQLOG = ROOT / "logs" / "requests.jsonl"
 HIST_SECONDS = 300
-START_TIMEOUT_S = 150      # backend.sh itself gives up after 120 s without /health
+START_TIMEOUT_S = 150      # minimum; backend.sh gives up after LOAD_TIMEOUT_S (config.env) without /health
 
 client: httpx.AsyncClient = None  # set at startup
 requests_log = collections.deque(maxlen=500)   # finished requests, newest last
@@ -184,9 +184,10 @@ async def _run(script, *args):
                                              stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
                                              start_new_session=True)   # detached from the gateway's session
     try:
-        out, _ = await asyncio.wait_for(p.communicate(), START_TIMEOUT_S)
+        limit = max(START_TIMEOUT_S, float(_config().get("LOAD_TIMEOUT_S", "360")) + 30)
+        out, _ = await asyncio.wait_for(p.communicate(), limit)
     except asyncio.TimeoutError:
-        return 1, f"{script} did not finish within {START_TIMEOUT_S} s"
+        return 1, f"{script} did not finish within {limit:g} s"
     return p.returncode, out.decode("utf8", "replace")[-600:]
 
 
