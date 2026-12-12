@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# stop.sh [all]: stop llama-server (frees the model RAM). "all" also stops the gateway.
+# stop.sh [all]: unload the model now (stop llama-server, frees its RAM). "all" also stops the gateway.
+# The gateway stays up and reloads the model on the next request.
 # Only ever signals the pids recorded in run/.
 set -uo pipefail
 . "$(dirname "$0")/common.sh"
@@ -10,6 +11,6 @@ if [ -f "$pidf" ] && kill -0 "$(cat "$pidf")" 2>/dev/null && grep -q llama-serve
   kill -0 "$pid" 2>/dev/null && kill -9 "$pid"
   echo "llama-server stopped"
 else echo "llama-server not running"; fi
-rm -f "$pidf"
+rm -f "$pidf" "$ROOT/run/server.model"
 [ "${1:-}" = all ] && "$ROOT/scripts/gateway.sh" stop
 exit 0

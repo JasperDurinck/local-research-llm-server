@@ -50,12 +50,13 @@ details.think summary{cursor:pointer;user-select:none}details.think div{white-sp
 </aside>
 <section id="main">
  <div id="bar">
-  <label>Model <select id="model" title="Switching restarts the server on the chosen model (one model is loaded at a time)"></select></label>
+  <label>Model <select id="model" title="Model used for your next message. It is loaded on demand; one model is in memory at a time."></select></label>
   <label title="Let the model think before answering. Slower; the thinking is shown collapsed."><input type="checkbox" id="think"> Reasoning</label>
   <label>Max tokens <input type="number" id="maxtok" value="1024" min="16" max="8192" step="16" style="width:76px"></label>
   <label>Temp <input type="number" id="temp" value="0.7" min="0" max="2" step="0.1" style="width:60px"></label>
-  <button id="systoggle">System prompt</button><span class="sp"></span><span id="state" class="muted small"></span>
+  <button id="systoggle">System prompt</button>
  </div>
+ <div id="ctl" class="ctl" style="padding:6px 16px;border-bottom:1px solid var(--border);background:var(--surface)"></div>
  <div id="sysrow"><textarea id="sys" placeholder="System prompt for this conversation (optional)"></textarea></div>
  <div id="scroll"><div id="log"></div></div>
  <div id="composer"><div class="in"><textarea id="q" placeholder="Message (Enter to send, Shift+Enter for a new line)"></textarea>
@@ -100,14 +101,10 @@ const bottom=()=>{const s=$('scroll');s.scrollTop=s.scrollHeight};
 const nearBottom=()=>{const s=$('scroll');return s.scrollHeight-s.scrollTop-s.clientHeight<120};
 
 async function loadModels(){try{const j=await (await LLM.api('/admin/models')).json();const sel=$('model');
-  if(document.activeElement!==sel&&!sel.disabled){sel.innerHTML='';for(const m of j.models.filter(m=>m.on_disk)){const o=document.createElement('option');o.value=m.name;o.textContent=m.name+' ('+m.params+')';sel.append(o)}
-   if(j.current)sel.value=j.current;sel.dataset.cur=j.current||''}
-  $('state').textContent=j.switching?'switching model…':(j.current?'serving '+j.current+' · '+j.mode+' mode':'backend down')}catch(e){$('state').textContent='gateway unreachable'}}
-$('model').onchange=async()=>{const sel=$('model'),name=sel.value;
- if(ctrl||!confirm('Restart the server on '+name+'? This takes a few seconds and interrupts other users of the API.')){sel.value=sel.dataset.cur;return}
- sel.disabled=true;$('state').textContent='loading '+name+'…';
- try{const r=await LLM.api('/admin/switch',{method:'POST',body:JSON.stringify({model:name})});const j=await r.json();if(!r.ok)alert('Switch failed: '+(j.error||j.log))}catch(e){alert('Switch failed: '+e.message)}
- sel.disabled=false;loadModels()};
+  if(document.activeElement===sel)return; const keep=localStorage.getItem('llm_model')||j.loaded||j.default; sel.innerHTML='';
+  for(const m of j.models.filter(m=>m.on_disk)){const o=document.createElement('option');o.value=m.name;o.textContent=m.name+' ('+m.params+')'+(m.name===j.loaded?' · loaded':'');sel.append(o)}
+  sel.value=[...sel.options].some(o=>o.value===keep)?keep:j.default}catch(e){}}
+$('model').onchange=()=>localStorage.setItem('llm_model',$('model').value);
 
 async function send(){
  const text=$('q').value.trim(); if(!text||ctrl)return; const c=conv(); if(!c)return;
@@ -117,16 +114,16 @@ async function send(){
  // history sent to the API: role + content only; assistant turns that produced no text are skipped
  const hist=c.messages.filter(x=>x.role==='user'||x.content).map(x=>({role:x.role,content:x.content}));
  const body={messages:(c.system.trim()?[{role:'system',content:c.system.trim()}]:[]).concat(hist),stream:true,cache_prompt:true,
-  max_tokens:+$('maxtok').value,temperature:+$('temp').value,chat_template_kwargs:{enable_thinking:$('think').checked},timings_per_token:true};
- ctrl=new AbortController(); $('send').disabled=true; $('stop').disabled=false; $('model').disabled=true;
+  model:$('model').value,max_tokens:+$('maxtok').value,temperature:+$('temp').value,chat_template_kwargs:{enable_thinking:$('think').checked},timings_per_token:true};
+ ctrl=new AbortController(); $('send').disabled=true; $('stop').disabled=false; $('model').disabled=true; LLM.pollState();
  const t0=performance.now(); let tFirst=null,nChunks=0,timings=null,finish=null,lastDraw=0;
  const draw=(force)=>{const now=performance.now(); if(!force&&now-lastDraw<80)return; lastDraw=now; const stick=nearBottom();
   if(m.reasoning){b.th.hidden=false;b.thBody.textContent=m.reasoning;if(!m.content)b.th.open=true}
   if(m.content){b.th.open=false;b.body.innerHTML=renderMarkdown(m.content)}
   const live=timings&&timings.predicted_per_second?timings.predicted_per_second:(tFirst&&nChunks>1?(nChunks-1)/((now-tFirst)/1000):null);
-  b.st.textContent=(tFirst?'first token '+((tFirst-t0)/1000).toFixed(2)+' s':'waiting for a slot / reading the prompt…')+(live?' · '+live.toFixed(1)+' tok/s':'');
+  b.st.textContent=(tFirst?'first token '+((tFirst-t0)/1000).toFixed(2)+' s':(LLM.state&&LLM.state.state!=='ready'?'loading model… (the first answer after an idle period takes longer)':'reading the prompt…'))+(live?' · '+live.toFixed(1)+' tok/s':'');
   if(stick)bottom()};
- draw(true);
+ draw(true); LLM.onState=()=>{if(tFirst===null)draw(true)};
  try{
   const r=await fetch('/v1/chat/completions',{method:'POST',headers:LLM.headers(),body:JSON.stringify(body),signal:ctrl.signal});
   if(r.status===401){LLM.login('The key was rejected.');throw new Error('unauthorized')}
@@ -146,7 +143,7 @@ async function send(){
  Object.assign(m.stats,{ttft:tFirst?(tFirst-t0)/1000:null,total,truncated:finish==='length'||undefined,
   tps:timings&&timings.predicted_per_second?timings.predicted_per_second:(tFirst&&nChunks>1?(nChunks-1)/((performance.now()-tFirst)/1000):null),
   out:timings?timings.predicted_n:null,inp:timings?timings.prompt_n:null,cached:timings?timings.cache_n:null,pre:timings&&timings.prompt_n>1?timings.prompt_per_second:null});
- timings=null; draw(true); b.st.textContent=statsLine(m.stats); if(m.error){b.er.hidden=false;b.er.textContent=m.error}
+ timings=null; draw(true); LLM.onState=null; b.st.textContent=statsLine(m.stats); if(m.error){b.er.hidden=false;b.er.textContent=m.error}
  if(!m.reasoning)delete m.reasoning;
  c.messages.push(m); c.updated=Date.now(); convs=[c].concat(convs.filter(k=>k.id!==c.id)); save(); renderList();
  ctrl=null; $('send').disabled=false; $('stop').disabled=true; $('model').disabled=false; $('q').focus();
@@ -157,5 +154,5 @@ $('systoggle').onclick=()=>{const r=$('sysrow');r.style.display=r.style.display=
 $('sys').onchange=()=>{const c=conv();if(c){c.system=$('sys').value;save()}};
 $('think').checked=localStorage.getItem('llm_think')==='1'; $('think').onchange=()=>localStorage.setItem('llm_think',$('think').checked?'1':'0');
 $('q').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();send()}});
-(async()=>{ if(!await LLM.ensure())return; load(); cur=convs[0]?convs[0].id:null; if(!cur)newConv(); else renderAll(); loadModels(); setInterval(loadModels,5000) })();
+(async()=>{ if(!await LLM.ensure())return; load(); cur=convs[0]?convs[0].id:null; if(!cur)newConv(); else renderAll(); loadModels(); setInterval(loadModels,10000); LLM.mountControls($('ctl'),()=>$('model').value) })();
 </script></body></html>

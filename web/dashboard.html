@@ -21,6 +21,7 @@ svg text{fill:var(--text2);font-size:10px}
 <header><b>local-llm</b><a href="/chat">Chat</a><a class="on" href="/dashboard">Performance</a><span class="sp"></span>
 <span id="state" class="muted small"></span><a href="#" id="logout">Sign out</a></header>
 <main>
+<div class="card ctl" id="ctl"></div>
 <div class="tiles" id="tiles"></div>
 <div class="row">
  <div class="card"><h3>CPU use per core, now (%)</h3><div class="cores" id="cores"></div>
@@ -72,9 +73,10 @@ async function tick(){
  let d; try{const r=await LLM.api('/stats?seconds=120'); d=await r.json()}catch(e){if(e.message!=='unauthorized')$('state').textContent='gateway unreachable';return}
  const LC=d.llm_cores, mc=s=>LC.reduce((x,i)=>x+(s.cpu[i]||0),0)/LC.length;
  const b=d.backend, S=d.samples, last=S[S.length-1]||{cpu:[]}, a=d.avg_last20;
- $('state').innerHTML=b.up?'<span class="dot" style="background:var(--good)"></span>backend up · '+d.mode+' mode':'<span class="dot" style="background:var(--bad)"></span>backend down';
+ const st=d.state; $('state').textContent=d.mode+' mode · idle unload '+(st.idle_unload_min?st.idle_unload_min+' min':'off');
  const rss=last.rss_backend!=null?gb(last.rss_backend+last.rss_gateway):null;
- $('tiles').innerHTML=tile('Model',`<span style="font-size:14px">${b.model||'–'}</span>`,b.n_ctx?`${b.n_ctx} ctx tokens per slot`:'')
+ $('tiles').innerHTML=tile('Model state',`<span style="font-size:18px">${st.state}</span>`,st.state==='off'?'loads on the first request':(st.model||'')+(b.n_ctx&&st.state==='ready'?` · ${b.n_ctx} ctx/slot`:''))
+  +tile('Auto-unload',st.state!=='ready'?'–':st.keep_alive.mode==='until_changed'?'<span style="font-size:14px">kept until changed</span>':st.unload_in_s!=null?LLM.mmss(st.unload_in_s):st.inflight?'<span style="font-size:14px">busy</span>':'<span style="font-size:14px">disabled</span>',st.keep_alive.mode==='timed'?'keep-alive '+LLM.mmss(st.keep_alive.remaining_s)+' left':'idle timeout '+st.idle_unload_min+' min; '+st.starts+' loads, '+st.unloads+' unloads')
   +tile('Active slots',`${b.processing} / ${b.slots_total??'–'}`,`${d.inflight.length} in flight at the gateway`)
   +tile('Queue depth',d.queue_depth,'requests waiting for a slot')
   +tile('Decode',f(a.decode_tps)+' <span class="l">tok/s</span>','mean of last 20 requests')
@@ -95,5 +97,5 @@ async function tick(){
  chart($('c_ttft'),R.map(r=>({y:r.ttft_s,label:lab(r)})),{kind:'dots',xl:['older','newest']});
  $('hist').tBodies[0].innerHTML=d.requests.map(r=>`<tr><td>${r.id}</td><td>${hh(r.t_start)}</td><td class="${r.status===200?'ok':'err'}" title="${(r.error||'').replace(/"/g,'&quot;')}">${r.status===200?'ok':'error '+r.status}</td><td>${r.stream?'stream':'json'}</td><td class="num">${r.prompt_tokens??'–'}</td><td class="num">${r.cached_tokens??'–'}</td><td class="num">${r.completion_tokens??'–'}</td><td class="num">${f(r.prefill_tps)}</td><td class="num">${f(r.decode_tps)}</td><td class="num">${f(r.ttft_s,2)}</td><td class="num">${f(r.queue_s,2)}</td><td class="num">${f(r.total_s,1)}</td></tr>`).join('');
 }
-(async()=>{if(!await LLM.ensure())return;tick();setInterval(tick,1000)})();
+(async()=>{if(!await LLM.ensure())return;LLM.mountControls($('ctl'));tick();setInterval(tick,1000)})();
 </script></body></html>
