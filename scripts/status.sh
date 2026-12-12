@@ -6,7 +6,7 @@ set -uo pipefail
 rss() { awk '/VmRSS/ {printf "%.2f GB", $2/1048576}' "/proc/$1/status" 2>/dev/null; }
 sp=$(cat "$ROOT/run/server.pid" 2>/dev/null); gp=$(cat "$ROOT/run/gateway.pid" 2>/dev/null)
 if [ -n "$sp" ] && kill -0 "$sp" 2>/dev/null; then
-  echo "llama-server: up  pid $sp  model $(cat "$ROOT/run/server.model" 2>/dev/null)  mode $MODE  cores $(taskset -cp "$sp" | sed 's/.*: //')  threads $THREADS  slots $PARALLEL  RSS $(rss "$sp")"
+  echo "llama-server: up  pid $sp  model $(cat "$ROOT/run/server.model" 2>/dev/null)  mode $MODE  cores $(taskset -cp "$sp" | sed 's/.*: //')  threads $THREADS  RSS $(rss "$sp")"
 else echo "llama-server: off (model not loaded; default $MODEL loads on the first request)"; fi
 if [ -n "$gp" ] && kill -0 "$gp" 2>/dev/null; then echo "gateway:      up  pid $gp  http://$HOST:$GATEWAY_PORT  RSS $(rss "$gp")"; else echo "gateway:      down"; fi
 echo "disk:         $(du -sh "$ROOT" | cut -f1) used by $ROOT (cap 50G)"

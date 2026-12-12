@@ -47,7 +47,9 @@ def chat_raw(messages, json_schema=None, tools=None, reasoning=False, max_tokens
              seed=0, truncate_history=False, model=None, keep_alive=None, **extra):
     """Return the full response dict (choices, usage, timings).
 
-    reasoning: False -> thinking disabled (fast); True -> thinking enabled, unlimited;
+    reasoning: "low" | "medium" | "high" -> reasoning effort, for models that always reason (gpt-oss-20b);
+               the next three are for models with a thinking switch (Qwen3.5):
+               False -> thinking disabled (fast); True -> thinking enabled, unlimited;
                int   -> thinking enabled with that token budget (llama-server `reasoning_budget`,
                         honoured only by server builds that support per-request budgets).
     model: a name from models.toml that is on disk; None = the loaded model, or the default if none is loaded.
@@ -58,8 +60,12 @@ def chat_raw(messages, json_schema=None, tools=None, reasoning=False, max_tokens
                time) and the call is retried, so long conversations keep working with a sliding window.
     """
     body = {"messages": messages, "max_tokens": max_tokens, "temperature": temperature, "seed": seed,
-            "cache_prompt": True,
-            "chat_template_kwargs": {"enable_thinking": bool(reasoning)}}
+            "cache_prompt": True}
+    if isinstance(reasoning, str):           # gpt-oss style: "low" | "medium" | "high"
+        body["reasoning_effort"] = reasoning
+        body["chat_template_kwargs"] = {"reasoning_effort": reasoning}
+    else:                                    # Qwen style: thinking on / off
+        body["chat_template_kwargs"] = {"enable_thinking": bool(reasoning)}
     if isinstance(reasoning, int) and not isinstance(reasoning, bool):
         body["reasoning_budget"] = reasoning
     if json_schema is not None:
@@ -126,8 +132,9 @@ def load(model=None):
     return _admin("POST", "/admin/load", {"model": model} if model else {})
 
 
-def unload(force=False):
-    """Unload the model now. Refused while requests are in flight unless force=True."""
+def unload(force=True):
+    """Unload the model now; by default kills it even with requests in flight (they end with an error).
+    force=False: refused (409) while requests are in flight."""
     return _admin("POST", "/admin/unload", {"force": force})
 
 

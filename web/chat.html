@@ -51,7 +51,8 @@ details.think summary{cursor:pointer;user-select:none}details.think div{white-sp
 <section id="main">
  <div id="bar">
   <label>Model <select id="model" title="Model used for your next message. It is loaded on demand; one model is in memory at a time."></select></label>
-  <label title="Let the model think before answering. Slower; the thinking is shown collapsed."><input type="checkbox" id="think"> Reasoning</label>
+  <label id="thinkwrap" title="Let the model think before answering. Slower; the thinking is shown collapsed."><input type="checkbox" id="think"> Reasoning</label>
+  <label id="effortwrap" hidden title="This model always reasons before answering; the effort sets how long. The thinking is shown collapsed.">Reasoning effort <select id="effort"><option>low</option><option>medium</option><option>high</option></select></label>
   <label>Max tokens <input type="number" id="maxtok" value="1024" min="16" max="8192" step="16" style="width:76px"></label>
   <label>Temp <input type="number" id="temp" value="0.7" min="0" max="2" step="0.1" style="width:60px"></label>
   <button id="systoggle">System prompt</button>
@@ -100,11 +101,15 @@ function renderAll(){renderList();const c=conv();$('log').innerHTML='';$('sys').
 const bottom=()=>{const s=$('scroll');s.scrollTop=s.scrollHeight};
 const nearBottom=()=>{const s=$('scroll');return s.scrollHeight-s.scrollTop-s.clientHeight<120};
 
+let MODELS={};
+function reasoningUI(){const m=MODELS[$('model').value]||{},mode=m.reasoning||'toggle';
+ $('thinkwrap').hidden=mode!=='toggle'; $('effortwrap').hidden=mode!=='effort'}
 async function loadModels(){try{const j=await (await LLM.api('/admin/models')).json();const sel=$('model');
-  if(document.activeElement===sel)return; const keep=localStorage.getItem('llm_model')||j.loaded||j.default; sel.innerHTML='';
-  for(const m of j.models.filter(m=>m.on_disk)){const o=document.createElement('option');o.value=m.name;o.textContent=m.name+' ('+m.params+')'+(m.name===j.loaded?' · loaded':'');sel.append(o)}
-  sel.value=[...sel.options].some(o=>o.value===keep)?keep:j.default}catch(e){}}
-$('model').onchange=()=>localStorage.setItem('llm_model',$('model').value);
+  if(document.activeElement===sel)return; const keep=localStorage.getItem('llm_model')||j.loaded||j.default; sel.innerHTML=''; MODELS={};
+  for(const m of j.models.filter(m=>m.on_disk&&m.chat!==false)){MODELS[m.name]=m;const o=document.createElement('option');o.value=m.name;o.textContent=m.name+' ('+m.params+')'+(m.name===j.loaded?' · loaded':'');sel.append(o)}
+  sel.value=MODELS[keep]?keep:(MODELS[j.default]?j.default:sel.options[0].value); reasoningUI()}catch(e){}}
+$('model').onchange=()=>{localStorage.setItem('llm_model',$('model').value);reasoningUI()};
+$('effort').value=localStorage.getItem('llm_effort')||'low'; $('effort').onchange=()=>localStorage.setItem('llm_effort',$('effort').value);
 
 async function send(){
  const text=$('q').value.trim(); if(!text||ctrl)return; const c=conv(); if(!c)return;
@@ -114,7 +119,9 @@ async function send(){
  // history sent to the API: role + content only; assistant turns that produced no text are skipped
  const hist=c.messages.filter(x=>x.role==='user'||x.content).map(x=>({role:x.role,content:x.content}));
  const body={messages:(c.system.trim()?[{role:'system',content:c.system.trim()}]:[]).concat(hist),stream:true,cache_prompt:true,
-  model:$('model').value,max_tokens:+$('maxtok').value,temperature:+$('temp').value,chat_template_kwargs:{enable_thinking:$('think').checked},timings_per_token:true};
+  model:$('model').value,max_tokens:+$('maxtok').value,temperature:+$('temp').value,timings_per_token:true};
+ if(((MODELS[body.model]||{}).reasoning||'toggle')==='effort'){body.reasoning_effort=$('effort').value;body.chat_template_kwargs={reasoning_effort:$('effort').value}}
+ else body.chat_template_kwargs={enable_thinking:$('think').checked};
  ctrl=new AbortController(); $('send').disabled=true; $('stop').disabled=false; $('model').disabled=true; LLM.pollState();
  const t0=performance.now(); let tFirst=null,nChunks=0,timings=null,finish=null,lastDraw=0;
  const draw=(force)=>{const now=performance.now(); if(!force&&now-lastDraw<80)return; lastDraw=now; const stick=nearBottom();

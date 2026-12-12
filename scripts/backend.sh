@@ -5,19 +5,28 @@
 set -euo pipefail
 . "$(dirname "$0")/common.sh"
 . "$ROOT/config.env"
+MEM_CAP_GB=${MEM_CAP_GB:-20}
 name="${1:-$MODEL}"
 file=$(toml "$name" file); gguf="$ROOT/models/$file"
 [ -f "$gguf" ] || { echo "missing $gguf: run scripts/fetch.sh $name"; exit 1; }
 [ -f "$KEYFILE" ] || { echo "missing API key $KEYFILE"; exit 1; }
+# per-model overrides from models.toml (parallel, ctx_per_slot, extra_args); config.env gives the defaults
+v=$(toml "$name" parallel);     [ -n "$v" ] && PARALLEL=$v
+v=$(toml "$name" ctx_per_slot); [ -n "$v" ] && CTX_PER_SLOT=$v
+MODEL_ARGS=$(toml "$name" extra_args)
 mkdir -p "$ROOT/logs" "$ROOT/run"
 
 "$ROOT/scripts/stop.sh" >/dev/null 2>&1 || true
 
-# RAM check: file size + 2 GB margin (KV cache, buffers) must be available, and the stack must stay <= 16 GB.
+# RAM check, after the old server is gone: file size + 2 GB margin (KV cache, buffers) must be available now
+# (other projects use RAM too), and the server must fit under MEM_CAP_GB (config.env; memguard.sh enforces it live).
 need_kb=$(( $(stat -c %s "$gguf") / 1024 + 2*1024*1024 ))
 avail_kb=$(awk '/MemAvailable/ {print $2}' /proc/meminfo)
-if [ "$need_kb" -gt "$avail_kb" ] || [ "$need_kb" -gt $((16*1024*1024)) ]; then
-  echo "not enough RAM: need ~$((need_kb/1024)) MB, available $((avail_kb/1024)) MB (cap 16384 MB)"; exit 1
+if [ "$need_kb" -gt $((MEM_CAP_GB*1024*1024)) ]; then
+  echo "refused: $name needs ~$((need_kb/1024)) MB, above the ${MEM_CAP_GB} GB cap (MEM_CAP_GB)"; exit 1
+fi
+if [ "$need_kb" -gt "$avail_kb" ]; then
+  echo "refused: not enough free RAM for $name: needs ~$((need_kb/1024)) MB, only $((avail_kb/1024)) MB available (other projects are using the rest). Free memory or use a smaller model."; exit 1
 fi
 if ss -ltn | awk '{print $4}' | grep -q ":$BACKEND_PORT\$"; then echo "port $BACKEND_PORT is in use"; exit 1; fi
 
@@ -29,8 +38,10 @@ setsid nohup taskset -c "$CORES" "$BIN/llama-server" \
   -t "$THREADS" -tb "$THREADS" \
   --parallel "$PARALLEL" -c $((PARALLEL * CTX_PER_SLOT)) \
   --jinja --metrics --no-webui \
-  $EXTRA_ARGS > "$log" 2>&1 < /dev/null &
+  $EXTRA_ARGS $MODEL_ARGS > "$log" 2>&1 < /dev/null &
 echo $! > "$ROOT/run/server.pid"
+setsid nohup "$ROOT/scripts/memguard.sh" "$(cat "$ROOT/run/server.pid")" "$MEM_CAP_GB" "$ROOT/logs/memguard.log" \
+  >/dev/null 2>&1 < /dev/null &
 echo "$name" > "$ROOT/run/server.model"
 
 for i in $(seq 1 120); do

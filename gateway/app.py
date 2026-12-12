@@ -231,6 +231,9 @@ async def ensure_loaded(model=None, rid=None):
 
 
 async def unload(reason, force=False):
+    if force and life_lock.locked():
+        # a load (or another unload) holds the lock and may be stuck: kill the server first, then take the lock
+        await _run("stop.sh")
     async with life_lock:
         if not _backend_pid():
             return False, "no model is loaded"
@@ -471,6 +474,7 @@ async def admin_models(request):
     all_ = tomllib.load(open(ROOT / "models.toml", "rb"))
     return JSONResponse({"loaded": _loaded_model(), "default": _config().get("MODEL"),
                          "models": [{"name": k, "params": v.get("params"), "size_gb": v.get("size_gb"),
+                                     "chat": v.get("chat", True), "reasoning": v.get("reasoning", "toggle"),
                                      "on_disk": (ROOT / "models" / v["file"]).exists()} for k, v in all_.items()]})
 
 
@@ -494,14 +498,16 @@ async def admin_load(request):
 
 
 async def admin_unload(request):
-    """Unload now. Refused (409) while requests are in flight unless {"force": true}."""
+    """Unload now, always: kills the server even with requests in flight or a load in progress (those requests
+    end with an error). {"force": false} restores the old polite behaviour (409 while requests are in flight)."""
     if not _authorized(request):
         return _err(401, "invalid or missing API key", "auth")
     j = await _json(request) or {}
-    ok, msg = await unload("requested", force=bool(j.get("force")))
+    n_cut = len(_active())
+    ok, msg = await unload("requested", force=bool(j.get("force", True)))
     if not ok and "in flight" in msg:
-        return _err(409, msg + '; retry later or send {"force": true}', "model_busy")
-    return JSONResponse({**_state(), "result": msg})
+        return _err(409, msg + "; retry later or omit force", "model_busy")
+    return JSONResponse({**_state(), "result": msg, "requests_cut": n_cut if ok else 0})
 
 
 async def admin_keepalive(request):
