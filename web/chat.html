@@ -99,7 +99,6 @@ function renderAll(){renderList();const c=conv();$('log').innerHTML='';$('sys').
  if(!c||!c.messages.length)$('log').innerHTML='<div id="empty"><h2>How can I help?</h2><p>Small local model on CPU: answers stream at a few tokens per second.</p></div>';
  else c.messages.forEach(bubble); bottom()}
 const bottom=()=>{const s=$('scroll');s.scrollTop=s.scrollHeight};
-const nearBottom=()=>{const s=$('scroll');return s.scrollHeight-s.scrollTop-s.clientHeight<120};
 
 let MODELS={};
 function reasoningUI(){const m=MODELS[$('model').value]||{},mode=m.reasoning||'toggle';
@@ -114,8 +113,10 @@ $('effort').value=localStorage.getItem('llm_effort')||'low'; $('effort').onchang
 async function send(){
  const text=$('q').value.trim(); if(!text||ctrl)return; const c=conv(); if(!c)return;
  $('q').value=''; if(!c.messages.length){$('log').innerHTML='';c.title=text.replace(/\s+/g,' ').slice(0,48)}
- c.system=$('sys').value; c.messages.push({role:'user',content:text}); bubble(c.messages[c.messages.length-1]);
- const m={role:'assistant',content:'',reasoning:'',stats:{}}; const b=bubble(m); bottom(); renderList();
+ c.system=$('sys').value; c.messages.push({role:'user',content:text}); bubble(c.messages[c.messages.length-1]); const uel=$('log').lastElementChild;
+ const m={role:'assistant',content:'',reasoning:'',stats:{}}; const b=bubble(m); renderList();
+ // show the new question at the top once; the answer then grows below it without moving the view
+ {const s=$('scroll');s.scrollTop+=uel.getBoundingClientRect().top-s.getBoundingClientRect().top-8}
  // history sent to the API: role + content only; assistant turns that produced no text are skipped
  const hist=c.messages.filter(x=>x.role==='user'||x.content).map(x=>({role:x.role,content:x.content}));
  const body={messages:(c.system.trim()?[{role:'system',content:c.system.trim()}]:[]).concat(hist),stream:true,cache_prompt:true,
@@ -124,12 +125,11 @@ async function send(){
  else body.chat_template_kwargs={enable_thinking:$('think').checked};
  ctrl=new AbortController(); $('send').disabled=true; $('stop').disabled=false; $('model').disabled=true; LLM.pollState();
  const t0=performance.now(); let tFirst=null,nChunks=0,timings=null,finish=null,lastDraw=0;
- const draw=(force)=>{const now=performance.now(); if(!force&&now-lastDraw<80)return; lastDraw=now; const stick=nearBottom();
+ const draw=(force)=>{const now=performance.now(); if(!force&&now-lastDraw<80)return; lastDraw=now;
   if(m.reasoning){b.th.hidden=false;b.thBody.textContent=m.reasoning;if(!m.content)b.th.open=true}
   if(m.content){b.th.open=false;b.body.innerHTML=renderMarkdown(m.content)}
   const live=timings&&timings.predicted_per_second?timings.predicted_per_second:(tFirst&&nChunks>1?(nChunks-1)/((now-tFirst)/1000):null);
-  b.st.textContent=(tFirst?'first token '+((tFirst-t0)/1000).toFixed(2)+' s':(LLM.state&&LLM.state.state!=='ready'?'loading model… (the first answer after an idle period takes longer)':'reading the prompt…'))+(live?' · '+live.toFixed(1)+' tok/s':'');
-  if(stick)bottom()};
+  b.st.textContent=(tFirst?'first token '+((tFirst-t0)/1000).toFixed(2)+' s':(LLM.state&&LLM.state.state!=='ready'?'loading model… (the first answer after an idle period takes longer)':'reading the prompt…'))+(live?' · '+live.toFixed(1)+' tok/s':'');};
  draw(true); LLM.onState=()=>{if(tFirst===null)draw(true)};
  try{
   const r=await fetch('/v1/chat/completions',{method:'POST',headers:LLM.headers(),body:JSON.stringify(body),signal:ctrl.signal});
