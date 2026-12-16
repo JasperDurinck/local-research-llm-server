@@ -9,7 +9,7 @@ start() {
   if ss -ltn | awk '{print $4}' | grep -q ":$GATEWAY_PORT\$"; then echo "port $GATEWAY_PORT is in use"; exit 1; fi
   mkdir -p "$ROOT/logs" "$ROOT/run"
   cd "$ROOT/gateway"
-  LLM_BACKEND="http://$HOST:$BACKEND_PORT" setsid nohup "$PY" -m uvicorn app:app --host "$HOST" --port "$GATEWAY_PORT" \
+  setsid nohup "$PY" -m uvicorn app:app --host "$HOST" --port "$GATEWAY_PORT" \
     --no-access-log --timeout-keep-alive 75 > "$ROOT/logs/gateway.log" 2>&1 < /dev/null &
   echo $! > "$pidf"; echo "gateway started (pid $!) on http://$HOST:$GATEWAY_PORT"
 }

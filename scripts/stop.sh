@@ -1,16 +1,26 @@
 #!/usr/bin/env bash
-# stop.sh [all]: unload the model now (stop llama-server, frees its RAM). "all" also stops the gateway.
-# The gateway stays up and reloads the model on the next request.
-# Only ever signals the pids recorded in run/.
+# stop.sh [name|all]: unload now (stop llama-server, frees its RAM), even mid-request.
+#   no argument: every loaded model; <name>: that model only; all: every model and the gateway.
+# The gateway stays up and reloads a model on the next request that needs it.
+# Only ever signals the pids recorded in run/models/.
 set -uo pipefail
 . "$(dirname "$0")/common.sh"
-pidf="$ROOT/run/server.pid"
-if [ -f "$pidf" ] && kill -0 "$(cat "$pidf")" 2>/dev/null && grep -q llama-server "/proc/$(cat "$pidf")/cmdline" 2>/dev/null; then
-  pid=$(cat "$pidf"); kill "$pid"
-  for i in $(seq 1 30); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
-  kill -0 "$pid" 2>/dev/null && kill -9 "$pid"
-  echo "llama-server stopped"
-else echo "llama-server not running"; fi
-rm -f "$pidf" "$ROOT/run/server.model"
-[ "${1:-}" = all ] && "$ROOT/scripts/gateway.sh" stop
+stop_one() {
+  local n=$1 pid; pid=$(pid_of "$n")
+  if [ -n "$pid" ]; then
+    kill "$pid"
+    for i in $(seq 1 30); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
+    kill -0 "$pid" 2>/dev/null && kill -9 "$pid"
+    echo "llama-server $n stopped"
+  fi
+  rm -f "$RUNM/$n.pid" "$RUNM/$n.port"
+}
+case "${1:-}" in
+  ""|all) n=0
+          for f in "$RUNM"/*.pid; do [ -f "$f" ] || continue; stop_one "$(basename "$f" .pid)"; n=$((n+1)); done
+          [ $n = 0 ] && echo "no model loaded"
+          rm -f "$ROOT/run/server.pid" "$ROOT/run/server.model"   # layout before multi-model
+          [ "${1:-}" = all ] && "$ROOT/scripts/gateway.sh" stop;;
+  *) stop_one "$1";;
+esac
 exit 0

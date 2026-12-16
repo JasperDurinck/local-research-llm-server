@@ -14,6 +14,13 @@ is unloaded again after IDLE_UNLOAD_MIN minutes without requests. For a working 
 
 or pass keep_alive=<minutes> to chat(): each call then extends the hold to at least that long after it ends.
 
+Tasks, for repetitive automation (the instructions and schema are sent once and cached; each run sends only
+the new values, and the output is JSON forced by a grammar, so it always parses):
+
+    llm.define_task("stock_alert", instructions="...", schema={...}, model="qwen3.5-4b", keep_alive=30)
+    llm.run_task("stock_alert", {"ticker": "ASML", "price": 712.4, "prev_close": 735.0})   # -> dict
+    llm.run_tasks("stock_alert", [input1, input2, ...])                                     # -> list, batched
+
 Only dependency: httpx. The key is read from ~/.config/local-llm/key (or $LOCAL_LLM_KEY).
 """
 import json, os
@@ -132,10 +139,63 @@ def load(model=None):
     return _admin("POST", "/admin/load", {"model": model} if model else {})
 
 
-def unload(force=True):
-    """Unload the model now; by default kills it even with requests in flight (they end with an error).
-    force=False: refused (409) while requests are in flight."""
-    return _admin("POST", "/admin/unload", {"force": force})
+def unload(model=None, force=True):
+    """Unload a model now (None = all loaded models); by default even with requests in flight (they end with
+    an error). force=False: refused (409) while requests are in flight."""
+    body = {"force": force}
+    if model:
+        body["model"] = model
+    return _admin("POST", "/admin/unload", body)
+
+
+class TaskError(RuntimeError):
+    """A task run failed (model could not load, output not valid JSON, ...). .result has the full result."""
+    def __init__(self, result):
+        super().__init__(result.get("error"))
+        self.result = result
+
+
+def define_task(name, instructions, schema=None, model=None, examples=None, max_tokens=256, keep_alive=None,
+                think=False, temperature=0.0, description=None, reasoning_effort=None):
+    """Create or replace a stored task. schema: JSON Schema of the output (None = plain text).
+    examples: [{"input": ..., "output": ...}] few-shot pairs (part of the cached prefix).
+    model: None = whatever is loaded (else the default). keep_alive: minutes the model stays loaded after
+    each run (-1 = until changed), so a periodic job does not pay a load every time."""
+    t = {"instructions": instructions, "max_tokens": max_tokens, "think": think, "temperature": temperature}
+    for k, v in (("schema", schema), ("model", model), ("examples", examples), ("keep_alive", keep_alive),
+                 ("description", description), ("reasoning_effort", reasoning_effort)):
+        if v is not None:
+            t[k] = v
+    r = _http().put(f"/v1/tasks/{name}", json=t)
+    if r.status_code != 200:
+        raise RuntimeError(f"define_task {name} -> {r.status_code}: {r.text[:300]}")
+    return r.json()
+
+
+def run_task(name, input, full=False):
+    """Run a stored task on one input (dict, list, number or text). Returns the output (dict when the task
+    has a schema); full=True returns the whole result with token counts and timings. Raises TaskError."""
+    r = _http().post(f"/v1/tasks/{name}/run", json={"input": input})
+    res = r.json() if r.headers.get("content-type", "").startswith("application/json") else {"ok": False, "error": r.text}
+    if "error" in res and isinstance(res["error"], dict):
+        res = {"ok": False, "error": res["error"].get("message")}
+    if not res.get("ok"):
+        raise TaskError(res)
+    return res if full else res["output"]
+
+
+def run_tasks(name, inputs, full=False):
+    """Run a stored task on many inputs at once (decoded together in the model's slots). Returns a list in
+    input order: outputs, or TaskError objects for the runs that failed (full=True: the result dicts)."""
+    r = _http().post(f"/v1/tasks/{name}/run", json={"inputs": list(inputs)})
+    if r.status_code != 200:
+        raise RuntimeError(f"run_tasks {name} -> {r.status_code}: {r.text[:300]}")
+    out = r.json()["results"]
+    return out if full else [x["output"] if x.get("ok") else TaskError(x) for x in out]
+
+
+def tasks():
+    return _admin("GET", "/v1/tasks")["tasks"]
 
 
 if __name__ == "__main__":

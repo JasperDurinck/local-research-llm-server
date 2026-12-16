@@ -30,6 +30,8 @@ LLM.stateText=s=>{ if(!s)return 'gateway unreachable';
   if(s.inflight)t+=' · '+s.inflight+' request'+(s.inflight>1?'s':'')+' in flight';
   else if(s.unload_in_s!=null&&s.keep_alive.mode==='off')t+=' · unloads in '+LLM.mmss(s.unload_in_s);
   else if(s.idle_unload_min===0)t+=' · auto-unload disabled';
+  const other=(s.loaded||[]).filter(m=>m.model!==s.model).map(m=>m.model+' '+m.state);
+  if(other.length)t+=' · also loaded: '+other.join(', ');
   return t+ka};
 LLM.mountControls=function(el,getModel){
   el.innerHTML=`<span class="dot" id="st_dot"></span><span id="st_text" class="small"></span>

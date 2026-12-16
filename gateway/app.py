@@ -1,17 +1,21 @@
-"""Gateway in front of llama-server, with on-demand model loading.
+"""Gateway in front of llama-server, with on-demand loading of several models side by side.
 
 - API-key auth (Bearer) on everything except the static web UI and /healthz.
-- Proxy of the OpenAI-compatible API (/v1/*), streaming or not.
-- On demand: llama-server is off until a request needs it. The first request starts it (one start, shared by
-  concurrent requests), and it is stopped again after IDLE_UNLOAD_MIN minutes without requests, unless a
-  keep-alive holds it. /admin/* gives explicit control (state, load, unload, keepalive).
-- Per-request log (metadata only, never prompt or completion text): tokens in/out, prefill and decode
+- Proxy of the OpenAI-compatible API (/v1/*), streaming or not, routed by the request's "model".
+- Several models can be loaded at once, one llama-server each (own port), as long as together they fit under
+  MEM_CAP_GB. A request for a model that is not loaded loads it (one load at a time, shared by concurrent
+  requests); if RAM is short, the least recently used idle models are unloaded first. A model in use or kept
+  alive is never unloaded to make room: the request waits up to SWITCH_WAIT_S, then gets 409.
+- Each model is unloaded after IDLE_UNLOAD_MIN minutes without requests, unless a keep-alive holds it.
+- Tasks (/v1/tasks): a saved instruction + JSON Schema; each run sends only the new input. The fixed part is a
+  byte-identical prompt prefix, so llama-server reuses its KV cache and only the input is processed.
+- Per-request log (metadata only, never prompt or completion text): tokens in/out/cached, prefill and decode
   tokens/s, time to first token, queue wait, model-load wait.
 - 1 Hz sampling of CPU per core and RAM from /proc, RSS of the LLM stack; /stats (JSON) for the dashboard.
 
 Dependencies: starlette, uvicorn, httpx. No psutil: /proc is enough on Linux.
 """
-import asyncio, collections, contextlib, json, math, os, time, tomllib
+import asyncio, collections, contextlib, json, math, os, re, time, tomllib
 from pathlib import Path
 
 import httpx
@@ -21,8 +25,10 @@ from starlette.routing import Route, Mount
 from starlette.staticfiles import StaticFiles
 
 ROOT = Path(__file__).resolve().parent.parent
+RUNM = ROOT / "run" / "models"          # <name>.pid and <name>.port of each loaded model (written by backend.sh)
+TASKS = ROOT / "tasks"                  # <name>.json task definitions
 KEY = Path(os.environ.get("LLM_KEYFILE", Path.home() / ".config/local-llm/key")).read_text().strip()
-BACKEND = os.environ.get("LLM_BACKEND", "http://127.0.0.1:8081")
+HOST = "127.0.0.1"
 REQLOG = ROOT / "logs" / "requests.jsonl"
 HIST_SECONDS = 300
 START_TIMEOUT_S = 150      # minimum; backend.sh gives up after LOAD_TIMEOUT_S (config.env) without /health
@@ -30,15 +36,16 @@ START_TIMEOUT_S = 150      # minimum; backend.sh gives up after LOAD_TIMEOUT_S (
 client: httpx.AsyncClient = None  # set at startup
 requests_log = collections.deque(maxlen=500)   # finished requests, newest last
 samples = collections.deque(maxlen=HIST_SECONDS)  # 1 Hz system samples
-inflight = {}                                  # id -> dict(start, path, stream, active)
+inflight = {}                                  # id -> dict(start, path, stream, active, model, want)
 counter = 0
-backend_info = {"up": False, "model": None, "slots_total": None, "processing": 0, "deferred": 0}
+backends = {}     # name -> {"up", "port", "slots_total", "n_ctx", "processing", "deferred"} for loaded models
+backend_info = {"up": False, "model": None, "slots_total": None, "n_ctx": None, "processing": 0, "deferred": 0}  # summary
 
 # on-demand state
-life_lock = None                 # asyncio.Lock: serialises start / stop / switch of llama-server
-life = {"starting": None,        # model name while a start is running
-        "last_activity": time.time(),   # end of the last request (or of the last load)
-        "keep_until": 0.0,       # keep-alive deadline (epoch s); math.inf = until changed; 0 = none
+life_lock = None                 # asyncio.Lock: serialises loads and unloads
+last_used = {}                   # name -> end of its last request (or of its load), epoch s
+keep_until = {}                  # name -> keep-alive deadline (epoch s); math.inf = until changed
+life = {"starting": None,        # model name while a load is running
         "starts": 0, "unloads": 0, "last_load_s": None, "last_error": None, "last_unload_reason": None}
 
 
@@ -54,11 +61,15 @@ def _config():
     return d
 
 
-def _idle_min():
+def _cfg_float(key, default):
     try:
-        return max(0.0, float(_config().get("IDLE_UNLOAD_MIN", "5")))
+        return float(_config().get(key, default))
     except ValueError:
-        return 5.0
+        return float(default)
+
+
+def _idle_min():
+    return max(0.0, _cfg_float("IDLE_UNLOAD_MIN", 5))
 
 
 def _cores(spec):
@@ -69,28 +80,48 @@ def _cores(spec):
     return out
 
 
+def _all_models():
+    return tomllib.load(open(ROOT / "models.toml", "rb"))
+
+
 def _models():
     """name -> entry for the models of models.toml whose file is on disk."""
-    all_ = tomllib.load(open(ROOT / "models.toml", "rb"))
-    return {k: v for k, v in all_.items() if (ROOT / "models" / v["file"]).exists()}
+    return {k: v for k, v in _all_models().items() if (ROOT / "models" / v["file"]).exists()}
 
 
-def _backend_pid():
+def _pid(name):
+    """pid of the model's llama-server if it is running, else None."""
     try:
-        pid = int((ROOT / "run" / "server.pid").read_text())
+        pid = int((RUNM / f"{name}.pid").read_text())
         os.kill(pid, 0)
+        if b"llama-server" not in Path(f"/proc/{pid}/cmdline").read_bytes():
+            return None
         return pid
     except (OSError, ValueError):
         return None
 
 
-def _loaded_model():
-    if not _backend_pid():
-        return None
+def _loaded():
+    """name -> pid of every running model server."""
+    out = {}
+    for f in RUNM.glob("*.pid") if RUNM.exists() else []:
+        pid = _pid(f.stem)
+        if pid:
+            out[f.stem] = pid
+    return out
+
+
+def _url(name):
     try:
-        return (ROOT / "run" / "server.model").read_text().strip() or None
-    except OSError:
+        return f"http://{HOST}:{int((RUNM / f'{name}.port').read_text())}"
+    except (OSError, ValueError):
         return None
+
+
+def _primary():
+    """The model a request without a known model name goes to: the most recently used loaded one."""
+    names = list(_loaded())
+    return max(names, key=lambda n: last_used.get(n, 0)) if names else None
 
 
 # ---------- system sampling (/proc) ----------
@@ -121,6 +152,10 @@ def _rss(pid):
     return 0
 
 
+def _rss_backends():
+    return sum(_rss(p) for p in _loaded().values())
+
+
 async def sampler():
     prev = _cpu_times()
     while True:
@@ -129,39 +164,56 @@ async def sampler():
         cpu = [round(100 * (1 - (c[1] - p[1]) / max(1, c[0] - p[0])), 1) for p, c in zip(prev, cur)]
         prev = cur
         m = _meminfo()
-        pid = _backend_pid()
         samples.append({
             "t": time.time(), "cpu": cpu,
             "mem_total": m["MemTotal"], "mem_avail": m["MemAvailable"],
-            "rss_backend": _rss(pid) if pid else 0, "rss_gateway": _rss(os.getpid()),
+            "rss_backend": _rss_backends(), "rss_gateway": _rss(os.getpid()),
             "inflight": len(inflight),
             "processing": backend_info["processing"], "deferred": backend_info["deferred"],
         })
 
 
-async def _refresh_backend():
-    """Health, model name, slot count and queue depth from llama-server (cheap; skipped when it is off)."""
+async def _refresh_one(name):
+    """Health, slot count and queue depth of one model server (cheap)."""
     h = {"Authorization": f"Bearer {KEY}"}
-    if not _backend_pid():
-        backend_info.update(up=False, model=None, processing=0, deferred=0)
+    url = _url(name)
+    if not url or not _pid(name):
+        backends.pop(name, None)
         return
+    b = backends.setdefault(name, {"up": False, "port": None, "slots_total": None, "n_ctx": None,
+                                   "processing": 0, "deferred": 0})
+    b["port"] = int(url.rsplit(":", 1)[1])
     try:
-        r = await client.get(f"{BACKEND}/health", headers=h, timeout=2)
-        backend_info["up"] = r.status_code == 200
-        if backend_info["up"]:
-            if backend_info["model"] is None:
-                p = (await client.get(f"{BACKEND}/props", headers=h, timeout=2)).json()
-                backend_info["slots_total"] = p.get("total_slots")
-                backend_info["model"] = p.get("model_alias") or os.path.basename(p.get("model_path", ""))
-                backend_info["n_ctx"] = p.get("default_generation_settings", {}).get("n_ctx")
-            txt = (await client.get(f"{BACKEND}/metrics", headers=h, timeout=2)).text
+        r = await client.get(f"{url}/health", headers=h, timeout=2)
+        b["up"] = r.status_code == 200
+        if b["up"]:
+            if b["slots_total"] is None:
+                p = (await client.get(f"{url}/props", headers=h, timeout=2)).json()
+                b["slots_total"] = p.get("total_slots")
+                b["n_ctx"] = p.get("default_generation_settings", {}).get("n_ctx")
+            txt = (await client.get(f"{url}/metrics", headers=h, timeout=2)).text
             for line in txt.splitlines():
                 if line.startswith("llamacpp:requests_processing"):
-                    backend_info["processing"] = int(float(line.split()[-1]))
+                    b["processing"] = int(float(line.split()[-1]))
                 elif line.startswith("llamacpp:requests_deferred"):
-                    backend_info["deferred"] = int(float(line.split()[-1]))
+                    b["deferred"] = int(float(line.split()[-1]))
     except Exception:
-        backend_info.update(up=False, model=None, processing=0, deferred=0)
+        b.update(up=False, processing=0, deferred=0)
+
+
+async def _refresh_backend():
+    loaded = _loaded()
+    for name in list(backends):
+        if name not in loaded:
+            backends.pop(name, None)
+    for name in loaded:
+        await _refresh_one(name)
+    prim = _primary()
+    pb = backends.get(prim, {})
+    backend_info.update(up=bool(pb.get("up")), model=prim if pb.get("up") else None,
+                        slots_total=pb.get("slots_total"), n_ctx=pb.get("n_ctx"),
+                        processing=sum(b["processing"] for b in backends.values()),
+                        deferred=sum(b["deferred"] for b in backends.values()))
 
 
 async def backend_poller():
@@ -183,38 +235,91 @@ async def _run(script, *args):
     p = await asyncio.create_subprocess_exec(str(ROOT / "scripts" / script), *args, stdin=asyncio.subprocess.DEVNULL,
                                              stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
                                              start_new_session=True)   # detached from the gateway's session
+    limit = max(START_TIMEOUT_S, _cfg_float("LOAD_TIMEOUT_S", 360) + 30)
     try:
-        limit = max(START_TIMEOUT_S, float(_config().get("LOAD_TIMEOUT_S", "360")) + 30)
         out, _ = await asyncio.wait_for(p.communicate(), limit)
     except asyncio.TimeoutError:
         return 1, f"{script} did not finish within {limit:g} s"
     return p.returncode, out.decode("utf8", "replace")[-600:]
 
 
-def _active(exclude=None):
-    """Requests that are being served by llama-server (not those still waiting for a model to load)."""
-    return [k for k, v in inflight.items() if v.get("active") and k != exclude]
+def _active(exclude=None, model=None):
+    """Requests being served by llama-server (not those still waiting for a load), optionally of one model."""
+    return [k for k, v in inflight.items() if v.get("active") and k != exclude and (model is None or v.get("model") == model)]
+
+
+def _wanted(model):
+    """Requests in flight for `model`: being served, or waiting for it to load."""
+    return [k for k, v in inflight.items() if (v.get("model") or v.get("want")) == model]
+
+
+def _kept(name, now=None):
+    return keep_until.get(name, 0.0) > (now or time.time())
+
+
+def _need_bytes(name):
+    """RAM a model needs to load: file size + 2 GB (KV cache, buffers); same rule as backend.sh."""
+    return (ROOT / "models" / _models()[name]["file"]).stat().st_size + 2 * 2**30
+
+
+def _plan_room(want):
+    """Models to unload so that `want` fits, least recently used first; None if that is not possible now
+    (the models in the way are busy or kept alive). Raises StartFailed if it can never fit."""
+    cap = _cfg_float("MEM_CAP_GB", 20) * 2**30
+    need = _need_bytes(want)
+    if need > cap:
+        raise StartFailed(f"{want} needs ~{need / 2**30:.1f} GB, above the {cap / 2**30:g} GB cap (MEM_CAP_GB)")
+    loaded = {n: _rss(p) for n, p in _loaded().items() if n != want}
+    used, avail = sum(loaded.values()), _meminfo()["MemAvailable"]
+    now = time.time()
+    free = sorted((n for n in loaded if not _wanted(n) and not _kept(n, now)), key=lambda n: last_used.get(n, 0))
+    out = []
+    while used + need > cap or need > avail:
+        if not free:
+            return None
+        n = free.pop(0)
+        out.append(n)
+        used -= loaded[n]
+        avail += loaded[n]
+    return out
+
+
+async def _stop(name, reason):
+    await _run("stop.sh", name)
+    backends.pop(name, None)
+    keep_until.pop(name, None)
+    life.update(unloads=life["unloads"] + 1, last_unload_reason=f"{name}: {reason}")
 
 
 async def ensure_loaded(model=None, rid=None):
-    """Make sure llama-server is up with `model` (None = whatever is loaded, else the default).
-
-    Holds one lock, so concurrent requests during a cold start wait for the same start. A request for a
-    different model than the loaded one switches models only when no other request is being served;
-    otherwise Busy is raised (the caller answers 409) rather than queueing behind an unbounded stream.
-    """
+    """Make sure a llama-server for `model` is up and return its name. model=None: the most recently used
+    loaded model, else the default. Other models stay loaded unless RAM is short; then the least recently used
+    idle ones are unloaded. Models in use or kept alive are never unloaded for this: the call waits up to
+    SWITCH_WAIT_S for room, then raises Busy."""
+    want = model or _primary() or _config().get("MODEL")
+    if rid in inflight:
+        inflight[rid]["want"] = want
+    if _pid(want) and backends.get(want, {}).get("up"):
+        return want
+    if want not in _models():
+        raise StartFailed(f"model {want!r} is not on disk (scripts/fetch.sh {want})")
+    deadline = time.time() + _cfg_float("SWITCH_WAIT_S", 120)
     async with life_lock:
-        loaded = _loaded_model()
-        if loaded and not backend_info["up"]:
-            await _refresh_backend()          # started outside the gateway a moment ago
-        if loaded and backend_info["up"] and (model is None or model == loaded):
-            return loaded
-        want = model or loaded or _config().get("MODEL")
-        if want not in _models():
-            raise StartFailed(f"model {want!r} is not on disk (scripts/fetch.sh {want})")
-        if loaded and want != loaded and _active(rid):
-            raise Busy(f"model {loaded!r} is loaded and {len(_active(rid))} request(s) are in flight, so the server "
-                       f"cannot switch to {want!r} now. Retry when it is idle, or request {loaded!r}.")
+        while True:
+            if _pid(want):
+                await _refresh_one(want)
+                if backends.get(want, {}).get("up"):
+                    return want
+            evict = _plan_room(want)
+            if evict is not None:
+                break
+            if time.time() > deadline:
+                busy = [n for n in _loaded() if n != want]
+                raise Busy(f"not enough RAM for {want!r} next to {busy}, which are in use or kept alive. "
+                           f"Retry later, unload one (/admin/unload {{\"model\": ...}}), or use a loaded model.")
+            await asyncio.sleep(1.0)
+        for n in evict:
+            await _stop(n, f"unloaded to make room for {want}")
         life["starting"] = want
         t0 = time.time()
         try:
@@ -224,95 +329,124 @@ async def ensure_loaded(model=None, rid=None):
         if rc != 0:
             life["last_error"] = f"start of {want} failed: {out.strip()[-300:]}"
             raise StartFailed(life["last_error"])
-        backend_info.update(up=False, model=None)
-        await _refresh_backend()
-        life.update(starts=life["starts"] + 1, last_load_s=round(time.time() - t0, 1), last_error=None,
-                    last_activity=time.time())
+        backends.pop(want, None)
+        await _refresh_one(want)
+        last_used[want] = time.time()
+        life.update(starts=life["starts"] + 1, last_load_s=round(time.time() - t0, 1), last_error=None)
         return want
 
 
-async def unload(reason, force=False):
-    if force and life_lock.locked():
-        # a load (or another unload) holds the lock and may be stuck: kill the server first, then take the lock
-        await _run("stop.sh")
+async def unload(reason, force=False, model=None):
+    """Unload `model` (None = every loaded model). force: also when requests are in flight (they end with an
+    error) or a load is running (it is killed)."""
+    if force and life_lock.locked() and life["starting"] and model in (None, life["starting"]):
+        await _run("stop.sh", life["starting"])   # a stuck load holds the lock: kill it, then take the lock
     async with life_lock:
-        if not _backend_pid():
-            return False, "no model is loaded"
-        if _active() and not force:
-            return False, f"{len(_active())} request(s) in flight"
-        life.update(unloads=life["unloads"] + 1, last_unload_reason=reason)
-        await _run("stop.sh")
-        backend_info.update(up=False, model=None, processing=0, deferred=0)
-        return True, "unloaded"
+        names = [n for n in ([model] if model else list(_loaded())) if _pid(n)]
+        if not names:
+            return False, "no model is loaded" if model is None else f"{model} is not loaded"
+        busy = [n for n in names if _active(model=n)]
+        if busy and not force:
+            return False, f"{sum(len(_active(model=n)) for n in busy)} request(s) in flight on {busy}"
+        for n in names:
+            await _stop(n, reason)
+        return True, "unloaded " + ", ".join(names)
 
 
-def _unload_in(now=None):
-    """Seconds until the automatic unload, or None when none is scheduled (off, busy, kept alive, disabled)."""
+def _unload_in(name, now=None):
+    """Seconds until the automatic unload of `name`, or None when none is scheduled."""
     now = now or time.time()
     idle = _idle_min()
-    if not _backend_pid() or inflight or idle <= 0 or life["keep_until"] == math.inf:
+    if not _pid(name) or _wanted(name) or idle <= 0 or keep_until.get(name) == math.inf:
         return None
-    return max(0.0, max(life["last_activity"] + idle * 60, life["keep_until"]) - now)
+    return max(0.0, max(last_used.get(name, now) + idle * 60, keep_until.get(name, 0.0)) - now)
 
 
 async def idle_watcher():
     while True:
         await asyncio.sleep(2.0)
         try:
-            if _unload_in() == 0.0 and not life_lock.locked():
-                await unload(f"idle for {_idle_min():g} min")
+            for name in _loaded():
+                if _unload_in(name) == 0.0 and not life_lock.locked():
+                    await unload(f"idle for {_idle_min():g} min", model=name)
         except Exception as e:   # never let the watcher die
             life["last_error"] = f"idle watcher: {e!r}"
 
 
-def _keep_alive(minutes, now=None):
+def _keep_alive(name, minutes, now=None):
     """minutes > 0: hold until now + minutes; -1: until changed; 0: back to the idle rule."""
     now = now or time.time()
     if minutes < 0:
-        life["keep_until"] = math.inf
+        keep_until[name] = math.inf
     elif minutes == 0:
-        life["keep_until"] = 0.0
+        keep_until.pop(name, None)
     else:
-        life["keep_until"] = now + minutes * 60
+        keep_until[name] = now + minutes * 60
+
+
+def _ka_view(name, now):
+    ku = keep_until.get(name, 0.0)
+    return {"mode": "until_changed" if ku == math.inf else "timed" if ku > now else "off",
+            "until": None if ku in (0.0, math.inf) or ku <= now else round(ku, 1),
+            "remaining_s": None if ku in (0.0, math.inf) or ku <= now else round(ku - now, 1)}
+
+
+def _model_state(name, now):
+    pid = _pid(name)
+    b = backends.get(name, {})
+    u = _unload_in(name, now)
+    st = "starting" if life["starting"] == name or (pid and not b.get("up")) else "ready" if pid else "off"
+    return {"model": name, "state": st, "port": b.get("port"), "slots": b.get("slots_total"),
+            "inflight": len(_wanted(name)), "rss_gb": round(_rss(pid) / 2**30, 2) if pid else 0.0,
+            "idle_s": round(now - last_used.get(name, now), 1) if pid and not _wanted(name) else 0.0,
+            "unload_in_s": None if u is None else round(u, 1), "keep_alive": _ka_view(name, now)}
 
 
 def _state():
+    """Summary for the UI: top-level fields describe the model a request without a model name would use (the
+    loading one while a load runs); "loaded" lists every model server."""
     now = time.time()
-    pid = _backend_pid()
-    ku = life["keep_until"]
-    st = "starting" if life["starting"] else "ready" if (pid and backend_info["up"]) else "starting" if pid else "off"
     cfg = _config()
+    prim = life["starting"] or _primary()
+    per = [_model_state(n, now) for n in sorted(set(_loaded()) | ({life["starting"]} - {None}))]
+    p = next((s for s in per if s["model"] == prim), None) or _model_state(cfg.get("MODEL"), now)
     return {
-        "state": st, "model": life["starting"] or _loaded_model(), "default_model": cfg.get("MODEL"), "mode": cfg.get("MODE"),
+        "state": p["state"], "model": prim, "default_model": cfg.get("MODEL"), "mode": cfg.get("MODE"),
         "idle_unload_min": _idle_min(), "inflight": len(inflight),
-        "idle_s": round(now - life["last_activity"], 1) if pid and not inflight else 0.0,
-        "unload_in_s": None if _unload_in(now) is None else round(_unload_in(now), 1),
-        "keep_alive": {"mode": "until_changed" if ku == math.inf else "timed" if ku > now else "off",
-                       "until": None if ku in (0.0, math.inf) or ku <= now else round(ku, 1),
-                       "remaining_s": None if ku in (0.0, math.inf) or ku <= now else round(ku - now, 1)},
-        "rss_backend_gb": round(_rss(pid) / 2**30, 2) if pid else 0.0, "rss_gateway_gb": round(_rss(os.getpid()) / 2**30, 2),
+        "idle_s": p["idle_s"], "unload_in_s": p["unload_in_s"], "keep_alive": p["keep_alive"],
+        "rss_backend_gb": round(_rss_backends() / 2**30, 2), "rss_gateway_gb": round(_rss(os.getpid()) / 2**30, 2),
+        "mem_cap_gb": _cfg_float("MEM_CAP_GB", 20), "loaded": per,
         "starts": life["starts"], "unloads": life["unloads"], "last_load_s": life["last_load_s"],
         "last_unload_reason": life["last_unload_reason"], "last_error": life["last_error"],
     }
 
 
 # ---------- request accounting ----------
+def _begin(path, stream=False, keep=None):
+    global counter
+    counter += 1
+    inflight[counter] = {"start": time.time(), "path": path, "stream": stream, "active": False, "keep_alive": keep}
+    return counter
+
+
 def _finish(rid, status, timings=None, usage=None, ttft=None, error=None):
     info = inflight.pop(rid, None)
     if info is None:
         return
     now = time.time()
-    life["last_activity"] = now            # idle time counts from the end of the last request
-    if info.get("keep_alive") is not None:
-        ka = info["keep_alive"]
-        if ka < 0:
-            life["keep_until"] = math.inf
-        elif ka > 0 and life["keep_until"] != math.inf:
-            life["keep_until"] = max(life["keep_until"], now + ka * 60)
+    model = info.get("model")
+    if model:
+        last_used[model] = now              # idle time counts from the end of the last request
+        ka = info.get("keep_alive")
+        if ka is not None:
+            if ka < 0:
+                keep_until[model] = math.inf
+            elif ka > 0 and keep_until.get(model) != math.inf:
+                keep_until[model] = max(keep_until.get(model, 0.0), now + ka * 60)
     t = timings or {}
     rec = {
         "id": rid, "t_start": round(info["start"], 3), "path": info["path"], "stream": info["stream"],
-        "model": info.get("model"), "load_wait_s": info.get("load_wait_s"),
+        "model": model, "load_wait_s": info.get("load_wait_s"),
         "status": status, "total_s": round(now - info["start"], 3),
         "prompt_tokens": t.get("prompt_n", (usage or {}).get("prompt_tokens")),
         "cached_tokens": t.get("cache_n"),
@@ -344,6 +478,23 @@ def _err(status, message, type_):
     return JSONResponse({"error": {"message": message, "type": type_, "code": status}}, status_code=status)
 
 
+async def _acquire(rid, want):
+    """Load `want` for request rid. Returns (model, None) or (None, error response)."""
+    try:
+        model = await ensure_loaded(want, rid)
+    except Busy as e:
+        _finish(rid, 409, error=str(e))
+        return None, _err(409, str(e), "model_busy")
+    except StartFailed as e:
+        _finish(rid, 503, error=str(e))
+        return None, _err(503, f"could not load the model: {e}", "model_start_failed")
+    except BaseException:                      # client went away while the model was loading
+        _finish(rid, 499, error="client disconnected while the model was loading")
+        raise
+    inflight[rid].update(active=True, model=model, load_wait_s=round(time.time() - inflight[rid]["start"], 2))
+    return model, None
+
+
 async def list_models(request):
     """OpenAI /v1/models: every model on disk (any of them can be requested), default first. Loads nothing."""
     if not _authorized(request):
@@ -351,22 +502,23 @@ async def list_models(request):
     names = list(_models())
     default = _config().get("MODEL")
     names.sort(key=lambda n: n != default)
+    loaded = _loaded()
     return JSONResponse({"object": "list", "data": [{"id": n, "object": "model", "owned_by": "local-llm",
-                                                     "loaded": n == _loaded_model()} for n in names]})
+                                                     "loaded": n in loaded} for n in names]})
 
 
 async def proxy(request):
-    global counter
     if not _authorized(request):
         return _err(401, "invalid or missing API key", "auth")
     path = "/v1/" + request.path_params["path"]
     body = await request.body()
     headers = {"Authorization": f"Bearer {KEY}", "Content-Type": request.headers.get("content-type", "application/json")}
     if request.method == "GET":
-        if not backend_info["up"]:
+        prim = _primary()
+        if not prim or not backends.get(prim, {}).get("up"):
             return _err(503, "no model is loaded; POST a request or /admin/load first", "model_off")
         try:
-            r = await client.get(BACKEND + path, headers=headers, timeout=10)
+            r = await client.get(_url(prim) + path, headers=headers, timeout=10)
         except httpx.HTTPError as e:
             return _err(503, f"backend unavailable: {e!r}", "backend")
         return Response(r.content, status_code=r.status_code, media_type=r.headers.get("content-type"))
@@ -382,25 +534,14 @@ async def proxy(request):
             body = json.dumps(j).encode()
     except Exception:
         pass
-    counter += 1
-    rid = counter
-    inflight[rid] = {"start": time.time(), "path": path, "stream": stream, "active": False, "keep_alive": keep}
+    rid = _begin(path, stream, keep)
+    model, err = await _acquire(rid, want)
+    if err:
+        return err
     try:
-        model = await ensure_loaded(want, rid)
-    except Busy as e:
-        _finish(rid, 409, error=str(e))
-        return _err(409, str(e), "model_busy")
-    except StartFailed as e:
-        _finish(rid, 503, error=str(e))
-        return _err(503, f"could not load the model: {e}", "model_start_failed")
-    except BaseException:                      # client went away while the model was loading
-        _finish(rid, 499, error="client disconnected while the model was loading")
-        raise
-    inflight[rid].update(active=True, model=model, load_wait_s=round(time.time() - inflight[rid]["start"], 2))
-    try:
-        req = client.build_request("POST", BACKEND + path, content=body, headers=headers)
+        req = client.build_request("POST", _url(model) + path, content=body, headers=headers)
         resp = await client.send(req, stream=True)
-    except httpx.HTTPError as e:
+    except (httpx.HTTPError, TypeError) as e:
         _finish(rid, 503, error=repr(e))
         return _err(503, f"backend unavailable: {e!r}", "backend")
 
@@ -454,6 +595,181 @@ async def proxy(request):
     return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
+# ---------- tasks: fixed instructions + output schema, only the input changes ----------
+TASK_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+TASK_FIELDS = {"instructions", "schema", "model", "examples", "max_tokens", "temperature", "think",
+               "reasoning_effort", "keep_alive", "description"}
+
+
+def _task_file(name):
+    return TASKS / f"{name}.json"
+
+
+def _get_task(name):
+    if not TASK_NAME.match(name or ""):
+        return None
+    try:
+        return json.loads(_task_file(name).read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def _check_task(t):
+    """Validate a task definition; raises ValueError with a readable message."""
+    if not isinstance(t, dict):
+        raise ValueError("the task must be a JSON object")
+    extra = set(t) - TASK_FIELDS
+    if extra:
+        raise ValueError(f"unknown field(s) {sorted(extra)}; allowed: {sorted(TASK_FIELDS)}")
+    if not isinstance(t.get("instructions"), str) or not t["instructions"].strip():
+        raise ValueError('"instructions" (a non-empty string) is required')
+    if t.get("schema") is not None and not isinstance(t["schema"], dict):
+        raise ValueError('"schema" must be a JSON Schema object (or omitted for plain-text output)')
+    if t.get("model") is not None and t["model"] not in _models():
+        raise ValueError(f"model {t['model']!r} is not on disk; on disk: {', '.join(_models())}")
+    ex = t.get("examples") or []
+    if not isinstance(ex, list) or any(not isinstance(e, dict) or set(e) != {"input", "output"} for e in ex):
+        raise ValueError('"examples" must be a list of {"input": ..., "output": ...}')
+    for k, lo, hi in (("max_tokens", 1, 8192), ("temperature", 0, 2)):
+        if k in t and not (isinstance(t[k], (int, float)) and lo <= t[k] <= hi):
+            raise ValueError(f'"{k}" must be a number in [{lo}, {hi}]')
+    if "keep_alive" in t and not isinstance(t["keep_alive"], (int, float)):
+        raise ValueError('"keep_alive" must be minutes (number; -1 = until changed)')
+    if "reasoning_effort" in t and t["reasoning_effort"] not in ("low", "medium", "high"):
+        raise ValueError('"reasoning_effort" must be low, medium or high')
+    return t
+
+
+def _render(x):
+    return x if isinstance(x, str) else json.dumps(x, ensure_ascii=False)
+
+
+def _task_body(t, inp, model):
+    """Chat request for one run. Everything except the last user message is identical across runs, so it is
+    a cached prompt prefix: llama-server only processes the new input."""
+    sys_ = t["instructions"].strip()
+    if t.get("schema"):
+        sys_ += ("\n\nReply with a single JSON object that matches this JSON Schema, and nothing else:\n"
+                 + json.dumps(t["schema"], ensure_ascii=False))
+    msgs = [{"role": "system", "content": sys_}]
+    for e in t.get("examples") or []:
+        msgs += [{"role": "user", "content": _render(e["input"])}, {"role": "assistant", "content": _render(e["output"])}]
+    msgs.append({"role": "user", "content": _render(inp)})
+    body = {"messages": msgs, "max_tokens": int(t.get("max_tokens", 256)), "temperature": float(t.get("temperature", 0.0)),
+            "seed": 0, "cache_prompt": True}
+    if _models()[model].get("reasoning") == "effort":       # gpt-oss: always reasons; effort only
+        eff = t.get("reasoning_effort", "low")
+        body.update(reasoning_effort=eff, chat_template_kwargs={"reasoning_effort": eff})
+    else:
+        body["chat_template_kwargs"] = {"enable_thinking": bool(t.get("think", False))}
+    if t.get("schema"):
+        body["response_format"] = {"type": "json_schema", "json_schema": {"name": "out", "strict": True, "schema": t["schema"]}}
+    return body
+
+
+async def _task_run_one(name, t, inp):
+    rid = _begin(f"/v1/tasks/{name}/run", keep=t.get("keep_alive"))
+    model, err = await _acquire(rid, t.get("model"))
+    if err:
+        return {"ok": False, "error": json.loads(err.body)["error"]["message"], "status": err.status_code}
+    t0 = time.time()
+    try:
+        r = await client.post(_url(model) + "/v1/chat/completions", json=_task_body(t, inp, model),
+                              headers={"Authorization": f"Bearer {KEY}"})
+    except (httpx.HTTPError, TypeError) as e:
+        _finish(rid, 503, error=repr(e))
+        return {"ok": False, "error": f"backend unavailable: {e!r}", "status": 503}
+    except BaseException:
+        _finish(rid, 499, error="client disconnected")
+        raise
+    if r.status_code != 200:
+        _finish(rid, r.status_code, error=r.text[:200])
+        return {"ok": False, "error": r.text[:500], "status": r.status_code}
+    j = r.json()
+    tm = j.get("timings") or {}
+    _finish(rid, 200, tm, j.get("usage"))
+    ch = j["choices"][0]
+    raw = ch["message"].get("content") or ""
+    res = {"ok": True, "output": raw.strip(), "model": model, "finish_reason": ch.get("finish_reason"),
+           "tokens": {"cached": tm.get("cache_n"), "new": tm.get("prompt_n"), "output": tm.get("predicted_n")},
+           "seconds": {"prefill": round(tm.get("prompt_ms", 0) / 1000, 2), "decode": round(tm.get("predicted_ms", 0) / 1000, 2),
+                       "total": round(time.time() - t0, 2)}}
+    if t.get("schema"):
+        try:
+            res["output"] = json.loads(raw)
+        except ValueError:
+            res.update(ok=False, output=None, raw=raw,
+                       error="output is not valid JSON" + (" (cut off at max_tokens)" if ch.get("finish_reason") == "length" else ""))
+    return res
+
+
+async def tasks_list(request):
+    if not _authorized(request):
+        return _err(401, "invalid or missing API key", "auth")
+    out = []
+    for f in sorted(TASKS.glob("*.json")) if TASKS.exists() else []:
+        t = _get_task(f.stem) or {}
+        out.append({"name": f.stem, "model": t.get("model"), "description": t.get("description"),
+                    "schema": bool(t.get("schema")), "examples": len(t.get("examples") or [])})
+    return JSONResponse({"tasks": out})
+
+
+async def task_item(request):
+    """GET: the definition. PUT: create or replace (body = definition). DELETE: remove."""
+    if not _authorized(request):
+        return _err(401, "invalid or missing API key", "auth")
+    name = request.path_params["name"]
+    if not TASK_NAME.match(name) or name == "_inline":
+        return _err(400, "task names: 1-64 characters of A-Z a-z 0-9 _ . - (not _inline)", "bad_request")
+    if request.method == "GET":
+        t = _get_task(name)
+        return JSONResponse({"name": name, **t}) if t else _err(404, f"no task {name!r}", "not_found")
+    if request.method == "DELETE":
+        if not _task_file(name).exists():
+            return _err(404, f"no task {name!r}", "not_found")
+        _task_file(name).unlink()
+        return JSONResponse({"deleted": name})
+    t = await _json(request)
+    try:
+        t = _check_task(t)
+    except ValueError as e:
+        return _err(400, str(e), "bad_request")
+    TASKS.mkdir(exist_ok=True)
+    tmp = _task_file(name).with_suffix(".tmp")
+    tmp.write_text(json.dumps(t, indent=1, ensure_ascii=False))
+    tmp.replace(_task_file(name))
+    return JSONResponse({"name": name, **t})
+
+
+async def task_run(request):
+    """Body {"input": X} -> one result; {"inputs": [X, ...]} -> {"results": [...]}, run concurrently (the model's
+    slots decode them in one batch). Each result: {"ok", "output" (parsed JSON when the task has a schema),
+    "model", "finish_reason", "tokens": {"cached", "new", "output"}, "seconds": {...}} or {"ok": false, "error"}.
+    POST /v1/tasks/_inline/run runs a task that is not stored: pass the definition as "task" in the body."""
+    if not _authorized(request):
+        return _err(401, "invalid or missing API key", "auth")
+    name = request.path_params["name"]
+    j = await _json(request)
+    if not isinstance(j, dict) or ("input" in j) == ("inputs" in j):
+        return _err(400, 'body must be {"input": ...} or {"inputs": [...]}', "bad_request")
+    if name == "_inline":
+        try:
+            t = _check_task(j.get("task"))
+        except ValueError as e:
+            return _err(400, f'"task": {e}', "bad_request")
+    else:
+        t = _get_task(name)
+        if t is None:
+            return _err(404, f"no task {name!r}; define it with PUT /v1/tasks/{name}", "not_found")
+    if "input" in j:
+        res = await _task_run_one(name, t, j["input"])
+        return JSONResponse(res, status_code=200 if res["ok"] or "status" not in res else res["status"])
+    if not isinstance(j["inputs"], list) or not j["inputs"] or len(j["inputs"]) > 256:
+        return _err(400, '"inputs" must be a list of 1 to 256 inputs', "bad_request")
+    results = await asyncio.gather(*(_task_run_one(name, t, x) for x in j["inputs"]))
+    return JSONResponse({"results": results})
+
+
 # ---------- admin ----------
 async def _json(request):
     try:
@@ -472,15 +788,16 @@ async def admin_state(request):
 async def admin_models(request):
     if not _authorized(request):
         return _err(401, "invalid or missing API key", "auth")
-    all_ = tomllib.load(open(ROOT / "models.toml", "rb"))
-    return JSONResponse({"loaded": _loaded_model(), "default": _config().get("MODEL"),
+    loaded = _loaded()
+    return JSONResponse({"loaded": sorted(loaded), "default": _config().get("MODEL"),
                          "models": [{"name": k, "params": v.get("params"), "size_gb": v.get("size_gb"),
                                      "chat": v.get("chat", True), "reasoning": v.get("reasoning", "toggle"),
-                                     "on_disk": (ROOT / "models" / v["file"]).exists()} for k, v in all_.items()]})
+                                     "on_disk": (ROOT / "models" / v["file"]).exists(), "loaded": k in loaded}
+                                    for k, v in _all_models().items()]})
 
 
 async def admin_load(request):
-    """Load a model now ({"model": name}; default model without a body). Switches if another one is loaded and idle."""
+    """Load a model now ({"model": name}; default model without a body). Other models stay loaded if they fit."""
     if not _authorized(request):
         return _err(401, "invalid or missing API key", "auth")
     j = await _json(request)
@@ -495,32 +812,41 @@ async def admin_load(request):
         return _err(409, str(e), "model_busy")
     except StartFailed as e:
         return _err(503, str(e), "model_start_failed")
+    last_used[name] = time.time()
     return JSONResponse(_state())
 
 
 async def admin_unload(request):
     """Unload now, always: kills the server even with requests in flight or a load in progress (those requests
-    end with an error). {"force": false} restores the old polite behaviour (409 while requests are in flight)."""
+    end with an error). {"model": name} unloads only that model (default: all). {"force": false}: 409 while
+    requests are in flight."""
     if not _authorized(request):
         return _err(401, "invalid or missing API key", "auth")
     j = await _json(request) or {}
-    n_cut = len(_active())
-    ok, msg = await unload("requested", force=bool(j.get("force", True)))
+    model = j.get("model")
+    n_cut = len(_active(model=model))
+    ok, msg = await unload("requested", force=bool(j.get("force", True)), model=model)
     if not ok and "in flight" in msg:
         return _err(409, msg + "; retry later or omit force", "model_busy")
     return JSONResponse({**_state(), "result": msg, "requests_cut": n_cut if ok else 0})
 
 
 async def admin_keepalive(request):
-    """{"minutes": N}: N > 0 keep the model loaded for N minutes; -1 until changed; 0 back to the idle rule."""
+    """{"minutes": N, "model": name}: N > 0 keep the model loaded for N minutes; -1 until changed; 0 back to the
+    idle rule. Without "model": the most recently used loaded model, else the default. A keep-alive on a model
+    that is not loaded yet applies once it loads."""
     if not _authorized(request):
         return _err(401, "invalid or missing API key", "auth")
     j = await _json(request)
     try:
         minutes = float(j["minutes"])
     except Exception:
-        return _err(400, 'body must be {"minutes": N} (N > 0, -1 = until changed, 0 = normal idle rule)', "bad_request")
-    _keep_alive(minutes)
+        return _err(400, 'body must be {"minutes": N} (N > 0, -1 = until changed, 0 = normal idle rule), '
+                         'optionally with "model"', "bad_request")
+    name = j.get("model") or _primary() or _config().get("MODEL")
+    if name not in _models():
+        return _err(400, f"model {name!r} is not on disk", "bad_request")
+    _keep_alive(name, minutes)
     return JSONResponse(_state())
 
 
@@ -534,9 +860,10 @@ async def stats(request):
     now = time.time()
     return JSONResponse({
         "now": now,
-        "backend": backend_info, "state": _state(),
+        "backend": backend_info, "backends": backends, "state": _state(),
         "llm_cores": _cores(_config().get("CORES", "4-7")), "mode": _config().get("MODE"),
-        "inflight": [{"id": k, "age_s": round(now - v["start"], 1), "path": v["path"], "stream": v["stream"]} for k, v in inflight.items()],
+        "inflight": [{"id": k, "age_s": round(now - v["start"], 1), "path": v["path"], "stream": v["stream"],
+                      "model": v.get("model") or v.get("want")} for k, v in inflight.items()],
         "queue_depth": backend_info["deferred"],
         "samples": list(samples)[-n:],
         "requests": list(requests_log)[-100:][::-1],
@@ -547,7 +874,8 @@ async def stats(request):
 
 async def healthz(request):
     s = _state()
-    return JSONResponse({"gateway": "ok", "state": s["state"], "model": s["model"], "default_model": s["default_model"]})
+    return JSONResponse({"gateway": "ok", "state": s["state"], "model": s["model"], "default_model": s["default_model"],
+                         "loaded": [m["model"] for m in s["loaded"]]})
 
 
 async def page(request):
@@ -563,6 +891,9 @@ async def lifespan(app):
     life_lock = asyncio.Lock()
     client = httpx.AsyncClient(timeout=httpx.Timeout(connect=5, read=None, write=30, pool=None),
                                limits=httpx.Limits(max_connections=64))
+    now = time.time()
+    for name in _loaded():            # servers that outlived a gateway restart: idle clock starts now
+        last_used.setdefault(name, now)
     await _refresh_backend()
     tasks = [asyncio.create_task(sampler()), asyncio.create_task(backend_poller()), asyncio.create_task(idle_watcher())]
     yield
@@ -578,6 +909,9 @@ app = Starlette(
         Route("/admin/load", admin_load, methods=["POST"]), Route("/admin/switch", admin_load, methods=["POST"]),
         Route("/admin/unload", admin_unload, methods=["POST"]), Route("/admin/keepalive", admin_keepalive, methods=["POST"]),
         Route("/v1/models", list_models),
+        Route("/v1/tasks", tasks_list),
+        Route("/v1/tasks/{name}", task_item, methods=["GET", "PUT", "DELETE"]),
+        Route("/v1/tasks/{name}/run", task_run, methods=["POST"]),
         Route("/v1/{path:path}", proxy, methods=["GET", "POST"]),
         Mount("/static", StaticFiles(directory=ROOT / "web")),
         Route("/{name}", page),
