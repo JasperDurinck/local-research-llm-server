@@ -15,6 +15,7 @@ file=$(toml "$name" file); gguf="$ROOT/models/$file"
 v=$(toml "$name" parallel);     [ -n "$v" ] && PARALLEL=$v
 v=$(toml "$name" ctx_per_slot); [ -n "$v" ] && CTX_PER_SLOT=$v
 MODEL_ARGS=$(toml "$name" extra_args)
+v=$(toml "$name" chat_template); [ -n "$v" ] && MODEL_ARGS="$MODEL_ARGS --chat-template-file $ROOT/$v"
 mkdir -p "$ROOT/logs" "$RUNM"
 port=$(port_of "$name")
 

@@ -1,7 +1,7 @@
 # name -> source. sha256 is the LFS hash published by Hugging Face; scripts/fetch.sh verifies the download against it.
 # Generated 2026-12-12 from the HF API; edit by hand to add models.
 # Optional per-model serving settings, overriding config.env: parallel (slots), ctx_per_slot (tokens),
-# extra_args (llama-server flags). UI hints: chat = false hides the model from the chat page selector;
+# extra_args (llama-server flags), chat_template (path under the repo; overrides the GGUF's template). UI hints: chat = false hides the model from the chat page selector;
 # reasoning = "toggle" (default: thinking on/off) | "effort" (low/medium/high) | "none".
 
 ["qwen3.5-0.8b"]
@@ -15,6 +15,7 @@ licence = "apache-2.0"
 ctx = 8192
 notes = "draft model / speed probe"
 chat = false           # hidden from the chat page selector; still served through the API
+chat_template = "templates/qwen3.5-keep-think.jinja"   # follow-ups reuse the KV cache (see file)
 
 ["qwen3.5-2b"]
 repo = "unsloth/Qwen3.5-2B-GGUF"
@@ -26,6 +27,7 @@ params = "2B dense"
 licence = "apache-2.0"
 ctx = 8192
 notes = "hybrid thinking (enable_thinking)"
+chat_template = "templates/qwen3.5-keep-think.jinja"   # follow-ups reuse the KV cache (see file)
 
 ["qwen3.5-4b"]
 repo = "unsloth/Qwen3.5-4B-GGUF"
@@ -37,6 +39,7 @@ params = "4B dense"
 licence = "apache-2.0"
 ctx = 8192
 notes = "hybrid thinking (enable_thinking)"
+chat_template = "templates/qwen3.5-keep-think.jinja"   # follow-ups reuse the KV cache (see file)
 
 ["qwen3.5-9b"]
 repo = "unsloth/Qwen3.5-9B-GGUF"

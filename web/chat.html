@@ -117,8 +117,8 @@ async function send(){
  const m={role:'assistant',content:'',reasoning:'',stats:{}}; const b=bubble(m); renderList();
  // show the new question at the top once; the answer then grows below it without moving the view
  {const s=$('scroll');s.scrollTop+=uel.getBoundingClientRect().top-s.getBoundingClientRect().top-8}
- // history sent to the API: role + content only; assistant turns that produced no text are skipped
- const hist=c.messages.filter(x=>x.role==='user'||x.content).map(x=>({role:x.role,content:x.content}));
+ // history sent to the API: role + content (+ the thinking, so the server's KV cache of the previous answer is reused); assistant turns that produced no text are skipped
+ const hist=c.messages.filter(x=>x.role==='user'||x.content).map(x=>x.role==='assistant'&&x.reasoning?{role:x.role,content:x.content,reasoning_content:x.reasoning}:{role:x.role,content:x.content});
  const body={messages:(c.system.trim()?[{role:'system',content:c.system.trim()}]:[]).concat(hist),stream:true,cache_prompt:true,
   model:$('model').value,max_tokens:+$('maxtok').value,temperature:+$('temp').value,timings_per_token:true};
  if(((MODELS[body.model]||{}).reasoning||'toggle')==='effort'){body.reasoning_effort=$('effort').value;body.chat_template_kwargs={reasoning_effort:$('effort').value}}

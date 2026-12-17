@@ -415,10 +415,60 @@ def _state():
         "idle_unload_min": _idle_min(), "inflight": len(inflight),
         "idle_s": p["idle_s"], "unload_in_s": p["unload_in_s"], "keep_alive": p["keep_alive"],
         "rss_backend_gb": round(_rss_backends() / 2**30, 2), "rss_gateway_gb": round(_rss(os.getpid()) / 2**30, 2),
-        "mem_cap_gb": _cfg_float("MEM_CAP_GB", 20), "loaded": per,
+        "mem_cap_gb": _cfg_float("MEM_CAP_GB", 20), "loaded": per, "turn": turns.view(),
         "starts": life["starts"], "unloads": life["unloads"], "last_load_s": life["last_load_s"],
         "last_unload_reason": life["last_unload_reason"], "last_error": life["last_error"],
     }
+
+
+# ---------- compute turns: one model computes at a time ----------
+class Turns:
+    """All model servers share the same cores. Two models computing at once slow each other down ~30x
+    (llama.cpp's per-op thread barriers stall when 8
+    threads share 4 cores). So any number of requests may run together on the model that has the turn
+    (llama-server batches them in its slots), and requests for another model wait, first come first served:
+    a waiter for another model also stops new requests for the current one from jumping ahead."""
+
+    def __init__(self):
+        self.owner, self.n, self.q = None, 0, collections.deque()   # q: (model, future)
+
+    def _grant(self):
+        while self.q:
+            m, fut = self.q[0]
+            if fut.done():                      # cancelled while waiting
+                self.q.popleft()
+                continue
+            if self.owner not in (None, m):
+                break
+            self.q.popleft()
+            self.owner, self.n = m, self.n + 1
+            fut.set_result(True)
+
+    async def acquire(self, model):
+        fut = asyncio.get_running_loop().create_future()
+        self.q.append((model, fut))
+        self._grant()
+        try:
+            await fut
+        except BaseException:
+            if fut.done() and not fut.cancelled():
+                self.release()                  # granted in the same instant the waiter went away
+            else:
+                fut.cancel()
+                self._grant()
+            raise
+
+    def release(self):
+        self.n = max(0, self.n - 1)
+        if self.n == 0:
+            self.owner = None
+        self._grant()
+
+    def view(self):
+        return {"model": self.owner, "running": self.n, "waiting": sum(1 for _, f in self.q if not f.done())}
+
+
+turns = Turns()
 
 
 # ---------- request accounting ----------
@@ -433,6 +483,8 @@ def _finish(rid, status, timings=None, usage=None, ttft=None, error=None):
     info = inflight.pop(rid, None)
     if info is None:
         return
+    if info.get("turn"):
+        turns.release()
     now = time.time()
     model = info.get("model")
     if model:
@@ -491,7 +543,13 @@ async def _acquire(rid, want):
     except BaseException:                      # client went away while the model was loading
         _finish(rid, 499, error="client disconnected while the model was loading")
         raise
-    inflight[rid].update(active=True, model=model, load_wait_s=round(time.time() - inflight[rid]["start"], 2))
+    inflight[rid]["model"] = model
+    try:
+        await turns.acquire(model)             # wait while another model is computing
+    except BaseException:
+        _finish(rid, 499, error="client disconnected while waiting for another model to finish")
+        raise
+    inflight[rid].update(active=True, turn=True, load_wait_s=round(time.time() - inflight[rid]["start"], 2))
     return model, None
 
 
