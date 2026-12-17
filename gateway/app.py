@@ -850,6 +850,7 @@ async def admin_models(request):
     return JSONResponse({"loaded": sorted(loaded), "default": _config().get("MODEL"),
                          "models": [{"name": k, "params": v.get("params"), "size_gb": v.get("size_gb"),
                                      "chat": v.get("chat", True), "reasoning": v.get("reasoning", "toggle"),
+                                     "max_tokens": v.get("max_tokens"),
                                      "on_disk": (ROOT / "models" / v["file"]).exists(), "loaded": k in loaded}
                                     for k, v in _all_models().items()]})
 

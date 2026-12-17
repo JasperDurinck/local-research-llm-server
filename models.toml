@@ -1,7 +1,7 @@
 # name -> source. sha256 is the LFS hash published by Hugging Face; scripts/fetch.sh verifies the download against it.
 # Generated 2026-12-12 from the HF API; edit by hand to add models.
 # Optional per-model serving settings, overriding config.env: parallel (slots), ctx_per_slot (tokens),
-# extra_args (llama-server flags), chat_template (path under the repo; overrides the GGUF's template). UI hints: chat = false hides the model from the chat page selector;
+# extra_args (llama-server flags), max_tokens (chat page default), chat_template (path under the repo; overrides the GGUF's template). UI hints: chat = false hides the model from the chat page selector;
 # reasoning = "toggle" (default: thinking on/off) | "effort" (low/medium/high) | "always" (always thinks in chat; tasks still
 # send enable_thinking) | "none".
 
@@ -119,6 +119,10 @@ licence = "other (LFM Open License)"
 ctx = 8192
 notes = "MoE, fast decode; always reasons unless enable_thinking=false (patched template)"
 chat_template = "templates/lfm2.5-think-switch.jinja"   # adds the thinking switch; keeps past reasoning for cache reuse
+extra_args = "--load-mode none"   # mmap + CPU repacking held the weights twice
+parallel = 2            # 2 slots x 40960 tokens: 32k answer + 8k prompt; only 6 of 24 layers have attention, KV ~12 KB/token (~1 GB)
+ctx_per_slot = 40960
+max_tokens = 32768      # chat page default for this model (it always thinks)
 reasoning = "always"   # in free text it reopens <think> even when switched off; under a JSON schema the switch works
 
 ["granite-4.1-8b"]
