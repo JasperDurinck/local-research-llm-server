@@ -35,7 +35,7 @@ svg text{fill:var(--text2);font-size:10px}
  <div class="card"><h3>Time to first token per request (s), last 60 requests</h3><svg id="c_ttft"></svg></div>
 </div>
 <div class="row">
- <div class="card"><h3>Resident memory of the LLM stack, last 2 min (GB; cap 16)</h3><svg id="c_rss"></svg></div>
+ <div class="card"><h3>Resident memory of the LLM stack, last 2 min (GB)</h3><svg id="c_rss"></svg></div>
 </div>
 <div class="card"><h3>Request history (newest first; metadata only, no prompt text is stored)</h3>
  <div class="tblwrap"><table id="hist"><thead><tr><th>#</th><th>started</th><th>status</th><th>mode</th><th>prompt tok</th><th>cached</th><th>output tok</th><th>prefill tok/s</th><th>decode tok/s</th><th>TTFT s</th><th>queue s</th><th>total s</th></tr></thead><tbody></tbody></table></div></div>
@@ -82,14 +82,14 @@ async function tick(){
   +tile('Decode',f(a.decode_tps)+' <span class="l">tok/s</span>','mean of last 20 requests')
   +tile('Prefill',f(a.prefill_tps)+' <span class="l">tok/s</span>','mean of last 20 requests')
   +tile('Time to first token',f(a.ttft_s,2)+' <span class="l">s</span>','mean of last 20 requests')
-  +tile('LLM stack RAM',f(rss,2)+' <span class="l">GB</span>','server + gateway resident, cap 16')
+  +tile('LLM stack RAM',f(rss,2)+' <span class="l">GB</span>','servers + gateway resident, cap '+(st.mem_cap_gb||'–'))
   +tile('System RAM free',last.mem_avail?f(gb(last.mem_avail),1)+' <span class="l">GB</span>':'–',last.mem_total?'of '+f(gb(last.mem_total),1)+' GB total':'')
   +tile('Requests',d.totals.requests,`${d.totals.errors} errors (since gateway start)`);
  $('cores').innerHTML=last.cpu.map((p,i)=>`<div class="core ${LC.includes(i)?'llm':''}" title="core ${i}: ${p}%"><div class="p">${Math.round(p)}</div><div class="bar" style="height:${Math.max(1,p*0.75)}%"></div><div class="n">${i}</div></div>`).join('');
  const hh=t=>new Date(t*1000).toLocaleTimeString();
  chart($('c_cpu'),S.map(s=>({y:mc(s),label:hh(s.t)+'\nLLM cores '+LC.join(',')+' mean '+f(mc(s))+'%\nper core '+s.cpu.map(c=>Math.round(c)).join(' ')})),{ymax:100,n:120,xl:['-2 min','now']});
  chart($('c_slots'),S.map(s=>({y:s.inflight,label:hh(s.t)+'\nin flight '+s.inflight+'\nqueued '+s.deferred})),{ymax:Math.max(4,b.slots_total||4,...S.map(s=>s.inflight)),n:120,extra:S.map(s=>({y:s.deferred})),xl:['-2 min','now']});
- chart($('c_rss'),S.map(s=>({y:gb(s.rss_backend+s.rss_gateway),label:hh(s.t)+'\nserver '+f(gb(s.rss_backend),2)+' GB\ngateway '+f(gb(s.rss_gateway),2)+' GB'})),{ymax:17,cap:16,n:120,xl:['-2 min','now']});
+ chart($('c_rss'),S.map(s=>({y:gb(s.rss_backend+s.rss_gateway),label:hh(s.t)+'\nserver '+f(gb(s.rss_backend),2)+' GB\ngateway '+f(gb(s.rss_gateway),2)+' GB'})),{ymax:(st.mem_cap_gb||20)+1,cap:st.mem_cap_gb||20,n:120,xl:['-2 min','now']});
  const R=d.requests.filter(r=>r.status===200).slice(0,60).reverse();
  const lab=r=>`#${r.id} ${hh(r.t_start)}\nin ${r.prompt_tokens} / out ${r.completion_tokens} tok\ndecode ${f(r.decode_tps)} · prefill ${f(r.prefill_tps)} tok/s\nTTFT ${f(r.ttft_s,2)} s`;
  chart($('c_dec'),R.map(r=>({y:r.decode_tps,label:lab(r)})),{kind:'dots',xl:['older','newest']});

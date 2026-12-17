@@ -24,3 +24,6 @@ th{font-weight:600;color:var(--text2);font-size:12px}td:first-child,th:first-chi
 code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.92em}
 .ctl{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .ctl button.small,.ctl select.small{padding:3px 8px}
+.mlist{flex-basis:100%;display:flex;flex-direction:column;gap:4px}.mlist:empty{display:none}
+.mrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:4px 0;border-top:1px solid var(--grid)}
+.mrow .mn{font-weight:600;min-width:120px}.mrow .mi{color:var(--text2);flex:1}
