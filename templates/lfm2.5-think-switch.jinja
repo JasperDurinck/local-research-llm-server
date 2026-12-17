@@ -79,6 +79,9 @@
         {%- set _th = message.reasoning_content if message.reasoning_content is defined and message.reasoning_content else (message.thinking if message.thinking is defined else none) -%}
         {%- if _th is not none and (preserve_thinking or loop.index0 > ns.last_user_index) -%}
             {{- "<think>" + _th + "</think>" -}}
+        {%- elif _th is none -%}
+            {#- a thinking-off turn was generated after "<think></think>"; render it the same way so the KV cache matches -#}
+            {{- "<think></think>" -}}
         {%- endif -%}
         {%- set _cfm_tag = "CONTINUE_FINAL_MESSAGE_TAG " -%}
         {%- set _has_cfm = false -%}

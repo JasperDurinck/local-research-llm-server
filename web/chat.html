@@ -148,7 +148,8 @@ async function generate(c,m,b,continuing){
   b.st.textContent=(tFirst?'first token '+((tFirst-t0)/1000).toFixed(2)+' s':(LLM.state&&LLM.state.state!=='ready'?'loading model… (the first answer after an idle period takes longer)':'reading the prompt…'))+(live?' · '+live.toFixed(1)+' tok/s':'');};
  draw(true); LLM.onState=()=>{if(tFirst===null)draw(true)};
  try{
-  const r=await fetch('/v1/chat/completions',{method:'POST',headers:LLM.headers(),body:JSON.stringify(body),signal:ctrl.signal});
+  curCid=Math.random().toString(36).slice(2)+Date.now().toString(36);
+  const r=await fetch('/v1/chat/completions',{method:'POST',headers:{...LLM.headers(),'X-Client-Id':curCid},body:JSON.stringify(body),signal:ctrl.signal});
   if(r.status===401){LLM.login('The key was rejected.');throw new Error('unauthorized')}
   if(!r.ok){let t=await r.text(),msg=t;try{const j=JSON.parse(t);msg=(j.error&&j.error.message)||t;
     if(j.error&&j.error.type==='exceed_context_size_error')msg='This conversation no longer fits in the model context ('+j.error.n_prompt_tokens+' prompt tokens, limit '+j.error.n_ctx+'). Start a new chat and paste a short summary to continue.'}catch(e){}
@@ -171,7 +172,9 @@ async function generate(c,m,b,continuing){
  c.messages.push(m); c.updated=Date.now(); convs=[c].concat(convs.filter(k=>k.id!==c.id)); save(); renderList(); contBtn(b,m);
  ctrl=null; $('send').disabled=false; $('stop').disabled=true; $('model').disabled=false; $('q').focus();
 }
-$('send').onclick=send; $('stop').onclick=()=>ctrl&&ctrl.abort(); $('new').onclick=()=>{if(!ctrl)newConv()};
+$('send').onclick=send; // Stop: abort the fetch and also tell the gateway, since a proxy (VS Code port forwarding) may keep the connection open
+let curCid=null;
+$('stop').onclick=()=>{if(!ctrl)return; if(curCid)LLM.api('/admin/cancel',{method:'POST',body:JSON.stringify({client_id:curCid})}).catch(()=>{}); ctrl.abort()}; $('new').onclick=()=>{if(!ctrl)newConv()};
 $('logout').onclick=e=>{e.preventDefault();LLM.logout()};
 $('systoggle').onclick=()=>{const r=$('sysrow');r.style.display=r.style.display==='block'?'none':'block'};
 $('sys').onchange=()=>{const c=conv();if(c){c.system=$('sys').value;save()}};

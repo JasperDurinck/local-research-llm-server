@@ -606,9 +606,15 @@ async def proxy(request):
     except Exception:
         pass
     rid = _begin(path, stream, keep)
+    cid = request.headers.get("x-client-id")          # lets POST /admin/cancel stop this request (see cancel())
+    if cid:
+        inflight[rid]["client_id"] = cid[:64]
     model, err = await _acquire(rid, want)
     if err:
         return err
+    if inflight.get(rid, {}).get("cancelled"):
+        _finish(rid, 499, error="cancelled before start")
+        return _err(499, "cancelled", "cancelled")
     try:
         j = json.loads(body)
         if isinstance(j, dict) and _think_off(model, j):
@@ -618,6 +624,10 @@ async def proxy(request):
     try:
         req = client.build_request("POST", _url(model) + path, content=body, headers=headers)
         resp = await client.send(req, stream=True)
+        if rid in inflight:
+            inflight[rid]["resp"] = resp
+            if inflight[rid].get("cancelled"):
+                await resp.aclose()
     except (httpx.HTTPError, TypeError) as e:
         _finish(rid, 503, error=repr(e))
         return _err(503, f"backend unavailable: {e!r}", "backend")
@@ -664,12 +674,40 @@ async def proxy(request):
                     usage = j.get("usage") or usage
         except (httpx.HTTPError, asyncio.CancelledError) as e:
             status, err = 499, f"stream aborted: {type(e).__name__}"
-            raise
+            if not (inflight.get(rid) or {}).get("cancelled"):
+                raise
+        except httpx.StreamError as e:                # closed by cancel()
+            status, err = 499, f"cancelled: {type(e).__name__}"
         finally:
             await resp.aclose()   # closing the upstream stream frees the llama-server slot
             _finish(rid, status, timings, usage, ttft, err)
 
     return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+async def cancel(request):
+    """POST /admin/cancel {"client_id": "..."}: stop the requests sent with that X-Client-Id header. Closing the
+    upstream stream makes llama-server free the slot. Needed because a browser's abort does not always reach the
+    gateway (VS Code port forwarding keeps the connection open), and the model would keep generating."""
+    if not _authorized(request):
+        return _err(401, "invalid or missing API key", "auth")
+    try:
+        cid = str((await request.json()).get("client_id", ""))
+    except Exception:
+        cid = ""
+    if not cid:
+        return _err(400, '"client_id" is required', "bad_request")
+    n = 0
+    for info in list(inflight.values()):
+        if info.get("client_id") == cid and not info.get("cancelled"):
+            info["cancelled"] = True
+            n += 1
+            if info.get("resp") is not None:
+                try:
+                    await info["resp"].aclose()
+                except Exception:
+                    pass
+    return JSONResponse({"cancelled": n})
 
 
 # ---------- tasks: fixed instructions + output schema, only the input changes ----------
@@ -987,6 +1025,7 @@ app = Starlette(
         Route("/admin/state", admin_state), Route("/admin/models", admin_models),
         Route("/admin/load", admin_load, methods=["POST"]), Route("/admin/switch", admin_load, methods=["POST"]),
         Route("/admin/unload", admin_unload, methods=["POST"]), Route("/admin/keepalive", admin_keepalive, methods=["POST"]),
+        Route("/admin/cancel", cancel, methods=["POST"]),
         Route("/v1/models", list_models),
         Route("/v1/tasks", tasks_list),
         Route("/v1/tasks/{name}", task_item, methods=["GET", "PUT", "DELETE"]),
