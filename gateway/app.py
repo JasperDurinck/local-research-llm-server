@@ -715,7 +715,7 @@ def _task_body(t, inp, model):
     msgs.append({"role": "user", "content": _render(inp)})
     body = {"messages": msgs, "max_tokens": int(t.get("max_tokens", 256)), "temperature": float(t.get("temperature", 0.0)),
             "seed": 0, "cache_prompt": True}
-    if _models()[model].get("reasoning") == "effort":       # gpt-oss: always reasons; effort only
+    if _models()[model].get("reasoning") == "effort":       # models that always reason and take an effort level
         eff = t.get("reasoning_effort", "low")
         body.update(reasoning_effort=eff, chat_template_kwargs={"reasoning_effort": eff})
     else:

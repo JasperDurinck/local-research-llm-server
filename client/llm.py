@@ -54,7 +54,7 @@ def chat_raw(messages, json_schema=None, tools=None, reasoning=False, max_tokens
              seed=0, truncate_history=False, model=None, keep_alive=None, **extra):
     """Return the full response dict (choices, usage, timings).
 
-    reasoning: "low" | "medium" | "high" -> reasoning effort, for models that always reason (gpt-oss-20b);
+    reasoning: "low" | "medium" | "high" -> reasoning effort, for models with an effort setting;
                the next three are for models with a thinking switch (Qwen3.5):
                False -> thinking disabled (fast); True -> thinking enabled, unlimited;
                int   -> thinking enabled with that token budget (llama-server `reasoning_budget`,
@@ -68,7 +68,7 @@ def chat_raw(messages, json_schema=None, tools=None, reasoning=False, max_tokens
     """
     body = {"messages": messages, "max_tokens": max_tokens, "temperature": temperature, "seed": seed,
             "cache_prompt": True}
-    if isinstance(reasoning, str):           # gpt-oss style: "low" | "medium" | "high"
+    if isinstance(reasoning, str):           # effort style: "low" | "medium" | "high"
         body["reasoning_effort"] = reasoning
         body["chat_template_kwargs"] = {"reasoning_effort": reasoning}
     else:                                    # Qwen style: thinking on / off

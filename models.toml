@@ -2,7 +2,8 @@
 # Generated 2026-12-12 from the HF API; edit by hand to add models.
 # Optional per-model serving settings, overriding config.env: parallel (slots), ctx_per_slot (tokens),
 # extra_args (llama-server flags), chat_template (path under the repo; overrides the GGUF's template). UI hints: chat = false hides the model from the chat page selector;
-# reasoning = "toggle" (default: thinking on/off) | "effort" (low/medium/high) | "none".
+# reasoning = "toggle" (default: thinking on/off) | "effort" (low/medium/high) | "always" (always thinks in chat; tasks still
+# send enable_thinking) | "none".
 
 ["qwen3.5-0.8b"]
 repo = "unsloth/Qwen3.5-0.8B-GGUF"
@@ -116,7 +117,9 @@ size_gb = 5.16
 params = "8B MoE, ~1B active"
 licence = "other (LFM Open License)"
 ctx = 8192
-notes = "check template"
+notes = "MoE, fast decode; always reasons unless enable_thinking=false (patched template)"
+chat_template = "templates/lfm2.5-think-switch.jinja"   # adds the thinking switch; keeps past reasoning for cache reuse
+reasoning = "always"   # in free text it reopens <think> even when switched off; under a JSON schema the switch works
 
 ["granite-4.1-8b"]
 repo = "ibm-granite/granite-4.1-8b-GGUF"
@@ -139,19 +142,3 @@ params = "26B MoE, ~4B active"
 licence = "apache-2.0"
 ctx = 8192
 notes = "hybrid thinking; 13.6 GB file"
-
-["gpt-oss-20b"]
-repo = "ggml-org/gpt-oss-20b-GGUF"
-file = "gpt-oss-20b-MXFP4.gguf"
-revision = "41e8a94d15d62070b36cf4553a0250717ecf46b8"
-sha256 = "27cd6c432c7672cb812a92f611cf3ba7bbc35928262bb1e1253ff4ee6ae35901"
-size_gb = 12.11
-params = "21B MoE, ~3.6B active, MXFP4"
-licence = "apache-2.0"
-ctx = 8192
-notes = "OpenAI open-weight reasoning model (harmony format); always reasons, effort low/medium/high"
-# per-model serving settings (override config.env)
-parallel = 1            # one slot: 12 GB of weights need most of the memory
-ctx_per_slot = 8192
-reasoning = "effort"    # UI: low / medium / high selector instead of the on/off toggle
-extra_args = "--load-mode none"   # mmap + CPU weight repacking held the weights twice (~20 GB RSS); load once instead

@@ -122,7 +122,7 @@ async function send(){
  const body={messages:(c.system.trim()?[{role:'system',content:c.system.trim()}]:[]).concat(hist),stream:true,cache_prompt:true,
   model:$('model').value,max_tokens:+$('maxtok').value,temperature:+$('temp').value,timings_per_token:true};
  if(((MODELS[body.model]||{}).reasoning||'toggle')==='effort'){body.reasoning_effort=$('effort').value;body.chat_template_kwargs={reasoning_effort:$('effort').value}}
- else body.chat_template_kwargs={enable_thinking:$('think').checked};
+ else if(((MODELS[body.model]||{}).reasoning||'toggle')==='toggle')body.chat_template_kwargs={enable_thinking:$('think').checked};
  ctrl=new AbortController(); $('send').disabled=true; $('stop').disabled=false; $('model').disabled=true; LLM.pollState();
  const t0=performance.now(); let tFirst=null,nChunks=0,timings=null,finish=null,lastDraw=0;
  const draw=(force)=>{const now=performance.now(); if(!force&&now-lastDraw<80)return; lastDraw=now;
