@@ -2,8 +2,8 @@
 # Generated 2026-12-12 from the HF API; edit by hand to add models.
 # Optional per-model serving settings, overriding config.env: parallel (slots), ctx_per_slot (tokens),
 # extra_args (llama-server flags), max_tokens (chat page default), chat_template (path under the repo; overrides the GGUF's template). UI hints: chat = false hides the model from the chat page selector;
-# reasoning = "toggle" (default: thinking on/off) | "effort" (low/medium/high) | "always" (always thinks in chat; tasks still
-# send enable_thinking) | "none".
+# reasoning = "toggle" (default: thinking on/off) | "effort" (low/medium/high) | "always" (always thinks in chat) | "none".
+# think_off_ban = token the gateway bans (logit_bias) when thinking is off, for models that think regardless.
 
 ["qwen3.5-0.8b"]
 repo = "unsloth/Qwen3.5-0.8B-GGUF"
@@ -117,13 +117,13 @@ size_gb = 5.16
 params = "8B MoE, ~1B active"
 licence = "other (LFM Open License)"
 ctx = 8192
-notes = "MoE, fast decode; always reasons unless enable_thinking=false (patched template)"
+notes = "MoE, fast decode; thinking on/off (patched template + banned <think> token when off)"
 chat_template = "templates/lfm2.5-think-switch.jinja"   # adds the thinking switch; keeps past reasoning for cache reuse
 extra_args = "--load-mode none"   # mmap + CPU repacking held the weights twice
 parallel = 2            # 2 slots x 40960 tokens: 32k answer + 8k prompt; only 6 of 24 layers have attention, KV ~12 KB/token (~1 GB)
 ctx_per_slot = 40960
 max_tokens = 32768      # chat page default for this model (it always thinks)
-reasoning = "always"   # in free text it reopens <think> even when switched off; under a JSON schema the switch works
+think_off_ban = "<think>"   # with thinking off the gateway bans this token: the template switch alone does not stop it
 
 ["granite-4.1-8b"]
 repo = "ibm-granite/granite-4.1-8b-GGUF"

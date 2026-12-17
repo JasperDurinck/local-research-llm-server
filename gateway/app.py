@@ -565,6 +565,19 @@ async def list_models(request):
                                                      "loaded": n in loaded} for n in names]})
 
 
+def _think_off(model, j):
+    """Models whose template cannot stop them thinking (LFM2.5 reopens <think> in the answer) get the token banned
+    (models.toml: think_off_ban) when a request switches thinking off. Returns True if the body was changed."""
+    tok = _models().get(model, {}).get("think_off_ban")
+    if not tok or (j.get("chat_template_kwargs") or {}).get("enable_thinking") is not False:
+        return False
+    lb = j.get("logit_bias")
+    if isinstance(lb, dict):
+        lb = [[k, v] for k, v in lb.items()]
+    j["logit_bias"] = (lb or []) + [[tok, False]]
+    return True
+
+
 async def proxy(request):
     if not _authorized(request):
         return _err(401, "invalid or missing API key", "auth")
@@ -596,6 +609,12 @@ async def proxy(request):
     model, err = await _acquire(rid, want)
     if err:
         return err
+    try:
+        j = json.loads(body)
+        if isinstance(j, dict) and _think_off(model, j):
+            body = json.dumps(j).encode()
+    except Exception:
+        pass
     try:
         req = client.build_request("POST", _url(model) + path, content=body, headers=headers)
         resp = await client.send(req, stream=True)
@@ -720,6 +739,7 @@ def _task_body(t, inp, model):
         body.update(reasoning_effort=eff, chat_template_kwargs={"reasoning_effort": eff})
     else:
         body["chat_template_kwargs"] = {"enable_thinking": bool(t.get("think", False))}
+        _think_off(model, body)
     if t.get("schema"):
         body["response_format"] = {"type": "json_schema", "json_schema": {"name": "out", "strict": True, "schema": t["schema"]}}
     return body
