@@ -10,10 +10,11 @@ from starlette.routing import Route
 
 import accounts as A
 import app as G
+import guard as Gd
 import tools as T
 
 PROFILE_FIELDS = {"description": str, "system": str, "info": str, "use_tools": (str, list, bool), "think": bool,
-                  "max_tokens": int, "temperature": (int, float), "model": str, "shared": bool}
+                  "guard": dict, "max_tokens": int, "temperature": (int, float), "model": str, "shared": bool}
 PROFILE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 MAX_INFO = 40_000                 # characters, about 10k tokens: minutes of reading on a CPU, then cached
 
@@ -45,6 +46,7 @@ def check_profile(acc, d):
     if d.get("shared") and not G._admin(acc):
         raise ValueError("only the admin can share with other accounts")
     T.select(d.get("use_tools"), (), custom_tools(acc))
+    Gd.check(d.get("guard", {}))
     if d.get("model") and d["model"] not in G._allowed(acc):
         raise ValueError(f"model {d['model']!r} is not available")
     return d
@@ -59,6 +61,8 @@ def profile_system(p):
 
 def expand(acc, j):
     """Resolve the gateway's extras "profile" and "think" in a chat request, in place. Request values win."""
+    if "guard" in j:
+        Gd.check(j["guard"])
     name = j.pop("profile", None)
     if name:
         p = visible(acc["name"], "profile").get(name)
@@ -69,6 +73,8 @@ def expand(acc, j):
                 j[k] = p[k]
         if "think" in p and "think" not in j and "enable_thinking" not in (j.get("chat_template_kwargs") or {}):
             j["think"] = p["think"]
+        if p.get("guard"):                      # the profile's rules stay, whatever the request adds
+            j["guard"] = [p["guard"], *([j["guard"]] if j.get("guard") else [])]
         sys_, msgs = profile_system(p), j.get("messages")
         if sys_ and isinstance(msgs, list):
             if msgs and isinstance(msgs[0], dict) and msgs[0].get("role") == "system" and isinstance(msgs[0].get("content"), str):

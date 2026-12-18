@@ -15,6 +15,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import config as C
+import guard as Gd
 
 ROOT = Path(__file__).resolve().parent.parent
 DB = ROOT / "data" / "accounts.db"
@@ -24,6 +25,7 @@ DEFAULT_SETTINGS = {"allowed_models": ["lfm2.5-8b-a1b"], "registration_open": Tr
                     "tool_hosts": [],           # "host:port" that accounts' own HTTP tools may call
                     "max_requests": 4, "max_queued_jobs": 200, "tokens_per_day": 0,      # per non-admin account; 0 = no limit
                     "log_days": 90, "log_content": False,      # request log: keep this long; also store prompts and answers?
+                    "guard": {}, "guard_admins": False,      # filters for every account (guard.py); also for admins?
                     "sso": {"enabled": False, "label": "", "issuer": "", "client_id": "", "client_secret": "", "public_url": "",
                             "allowed_domains": [], "create_accounts": True}}
 
@@ -145,7 +147,9 @@ def check_settings(j, models):
     for k, lo, hi in (("max_requests", 1, 10000), ("max_queued_jobs", 1, 100000), ("tokens_per_day", 0, 10**12), ("log_days", 1, 3650), ("max_keep_alive_min", 0, 100000)):
         if k in j and (isinstance(j[k], bool) or not isinstance(j[k], int) or not lo <= j[k] <= hi):
             raise ValueError(f"{k} must be a whole number from {lo} to {hi}")
-    for k in ("registration_open", "log_content"):
+    if "guard" in j:
+        Gd.check(j["guard"])
+    for k in ("registration_open", "log_content", "guard_admins"):
         if k in j and not isinstance(j[k], bool):
             raise ValueError(f"{k} must be true or false")
     if "sso" in j:
@@ -327,7 +331,7 @@ def delete(name):
 
 
 # ---------- chats ----------
-CHAT_SETTINGS = {"think", "max_tokens", "temperature", "keep_alive", "use_tools"}
+CHAT_SETTINGS = {"think", "max_tokens", "temperature", "keep_alive", "use_tools", "guard", "auto_compact"}
 
 
 def chat_create(account, title=None, model=None, system=None, settings_=None):

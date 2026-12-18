@@ -27,6 +27,7 @@ from starlette.staticfiles import StaticFiles
 
 import config as C                       # settings, model catalogue, .env
 import accounts as A                     # accounts, chats, settings (SQLite)
+import guard as Gd                       # filters for questions and answers
 import scheduler as S                    # who may use the model next
 import tools as T                        # built-in tools (calculator, finance, web APIs, ...)
 
@@ -657,13 +658,13 @@ async def list_models(request):
 def _think_off(model, j):
     """Models whose template cannot stop them thinking (LFM2.5 reopens <think> in the answer) get the token banned
     (models.toml: think_off_ban) when a request switches thinking off. Returns True if the body was changed."""
-    tok = _models().get(model, {}).get("think_off_ban")
-    if not tok or (j.get("chat_template_kwargs") or {}).get("enable_thinking") is not False:
+    ban = _models().get(model, {}).get("think_off_ban")
+    if not ban or (j.get("chat_template_kwargs") or {}).get("enable_thinking") is not False:
         return False
     lb = j.get("logit_bias")
     if isinstance(lb, dict):
         lb = [[k, v] for k, v in lb.items()]
-    j["logit_bias"] = (lb or []) + [[tok, False]]
+    j["logit_bias"] = (lb or []) + [[t, False] for t in ([ban] if isinstance(ban, str) else ban)]
     return True
 
 
@@ -730,11 +731,33 @@ def _tool_body(body, names, extra):
     return b
 
 
+def _guard(acc, own=None):
+    """The rules for this request: the admin's, plus those of the request or profile. None if there are none."""
+    s = A.settings()
+    return Gd.combine(s["guard"] if not _admin(acc) or s["guard_admins"] else None, *(own if isinstance(own, list) else [own]))
+
+
+def _blocked(acc, path, why, where):
+    _finish(_begin(path, False, None, acc["name"]), 400, error=f"filter: {where}: {why}")
+    return {"error": {"message": f"blocked by a filter ({where}): {why}", "type": "content_filter", "code": 400}}
+
+
 async def _agent(acc, path, body, names, want, keep, client_id=None, priority=1):
     """Yields chat.completion.chunk dicts. Text streams as usual. After each round of tool calls there is one extra
     chunk with empty "choices" and "tool_messages" (the messages to keep in the history) and "tool_runs" (for display);
     whatever text came before it belongs to those messages, not to the answer. Failures yield {"error": ...}."""
     extra = P.custom_tools(acc)
+    body = dict(body)
+    g, out = _guard(acc, body.pop("guard", None)), None
+    if g:
+        try:
+            body["messages"] = Gd.clean_messages(g, body["messages"])
+        except Gd.Blocked as e:
+            yield _blocked(acc, path, str(e), "question")
+            return
+        out = Gd.Filter(g["output"], g["words_output"]) or None
+        redact = Gd.Filter({t: "redact" for t in g["input"]})
+        private = Gd.Filter({t: "block" for t in {**g["input"], **g["output"]}})
     body = _tool_body(body, names, extra)
     me = {"client_id": client_id[:64] if client_id else None, "account": acc["name"], "cancelled": False}
     agents[id(me)] = me
@@ -753,6 +776,7 @@ async def _agent(acc, path, body, names, want, keep, client_id=None, priority=1)
             want = model
             _think_off(model, body) if step == 0 else None
             text, think, calls, finish, timings, usage, ttft = "", "", {}, None, None, None, None
+            live = {"content": Gd.Stream(out), "reasoning_content": Gd.Stream(out)} if out else None
             status, error, resp = 200, None, None
             try:
                 resp = await client.send(client.build_request("POST", _url(model) + "/v1/chat/completions", json=body,
@@ -781,6 +805,10 @@ async def _agent(acc, path, body, names, want, keep, client_id=None, priority=1)
                         d = ch.get("delta") or {}
                         finish = ch.get("finish_reason") or finish
                         ch["finish_reason"] = None
+                        if live:
+                            for k, st in live.items():
+                                if d.get(k):
+                                    d[k] = st.feed(d[k])
                         text += d.get("content") or ""
                         _said(rid, d.get("content"))
                         think += d.get("reasoning_content") or ""
@@ -794,6 +822,16 @@ async def _agent(acc, path, body, names, want, keep, client_id=None, priority=1)
                             ttft = time.time() - inflight[rid]["start"]
                         if d.get("content") or d.get("reasoning_content"):
                             yield j
+                if live:                       # what was held back
+                    d = {k: t for k, st in live.items() if (t := st.end())}
+                    text, think = text + d.get("content", ""), think + d.get("reasoning_content", "")
+                    _said(rid, d.get("content"))
+                    for c in calls.values() if not names else ():
+                        c["arguments"] = out(c["arguments"])
+                    if d:
+                        yield {"object": "chat.completion.chunk", "choices": [{"index": 0, "delta": d, "finish_reason": None}]}
+            except Gd.Blocked as e:            # closing the stream below also stops the model
+                finish, calls, error = "content_filter", {}, f"filter: answer: {e}"
             except (httpx.HTTPError, httpx.StreamError) as e:
                 status, error = (499, "cancelled") if me["cancelled"] else (503, repr(e))
                 if not me["cancelled"]:
@@ -811,16 +849,25 @@ async def _agent(acc, path, body, names, want, keep, client_id=None, priority=1)
             cached = (timings or {}).get("cache_n") if cached is None else cached
             if me["cancelled"]:
                 finish = "cancelled"
+            elif calls and not names:          # the caller's own tools: hand the calls over
+                yield {"object": "chat.completion.chunk", "choices": [{"index": 0, "finish_reason": None, "delta": {"tool_calls": [
+                    {"index": i, "id": calls[k]["id"], "type": "function", "function": {"name": calls[k]["name"], "arguments": calls[k]["arguments"]}}
+                    for i, k in enumerate(sorted(calls))]}}]}
             elif calls and finish != "length" and step < MAX_TOOL_STEPS:
                 calls = [calls[k] for k in sorted(calls)]
                 t0 = time.time()
-                results = await asyncio.gather(*(T.run(c["name"], c["arguments"], extra) if c["name"] in names
-                                                 else T.run("", {}) for c in calls))
+                async def one(c):
+                    if c["name"] not in names:
+                        return {"error": f"no tool {c['name']!r}"}
+                    if g and ((T.TOOLS.get(c["name"]) or extra.get(c["name"]) or {}).get("host")) and (bad := private.found(c["arguments"])):
+                        return {"error": f"not sent: a filter keeps {', '.join(bad)} on this machine"}
+                    return await T.run(c["name"], c["arguments"], extra)
+                results = await asyncio.gather(*(one(c) for c in calls))
                 msg = {"role": "assistant", "content": text, "tool_calls": [
                     {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["arguments"]}} for c in calls]}
                 if think:
                     msg["reasoning_content"] = think
-                new = [msg] + [{"role": "tool", "tool_call_id": c["id"], "content": T.render(r)} for c, r in zip(calls, results)]
+                new = [msg] + [{"role": "tool", "tool_call_id": c["id"], "content": redact(T.render(r)) if g else T.render(r)} for c, r in zip(calls, results)]
                 body["messages"] = body["messages"] + new
                 yield {"object": "chat.completion.chunk", "choices": [], "tool_messages": new, "tool_runs": [
                     {"name": c["name"], "arguments": c["arguments"], "result": r, "source": (T.TOOLS.get(c["name"]) or extra.get(c["name"]) or {}).get("host")}
@@ -855,6 +902,8 @@ async def _agent_collect(gen):
             for ch in ev["choices"]:
                 r["content"] += ch["delta"].get("content") or ""
                 r["reasoning"] += ch["delta"].get("reasoning_content") or ""
+                if ch["delta"].get("tool_calls"):
+                    r["calls"] = [{k: v for k, v in c.items() if k != "index"} for c in ch["delta"]["tool_calls"]]
                 if ch.get("finish_reason"):
                     r.update(finish_reason=ch["finish_reason"], timings=ev["timings"], model=ev["model"])
     return r, None
@@ -868,7 +917,7 @@ def _err_dict(e):
 async def _agent_response(request, acc, path, j, spec, want, keep, stream, prio=1):
     """/v1/chat/completions with "use_tools"."""
     msgs = j.get("messages")
-    if j.get("tools") or j.get("response_format") or j.get("json_schema") or j.get("grammar"):
+    if spec and (j.get("tools") or j.get("response_format") or j.get("json_schema") or j.get("grammar")):
         return _err(400, '"use_tools" cannot be combined with "tools" or a JSON schema', "bad_request")
     if not isinstance(msgs, list) or not msgs or not all(isinstance(m, dict) for m in msgs):
         return _err(400, '"messages" is required', "bad_request")
@@ -895,6 +944,8 @@ def _completion(r):
     tm, m = r["timings"], {"role": "assistant", "content": r["content"]}
     if r["reasoning"]:
         m["reasoning_content"] = r["reasoning"]
+    if r.get("calls"):
+        m["tool_calls"] = r["calls"]
     n_in = (tm["cache_n"] or 0) + tm["prompt_n"]
     return {"object": "chat.completion", "model": r["model"], "created": int(time.time()), "timings": tm,
                          "choices": [{"index": 0, "message": m, "finish_reason": r["finish_reason"]}],
@@ -953,7 +1004,7 @@ async def proxy(request):
         if "priority" in j:
             prio = _priority(request, j)
             body = json.dumps(j).encode()
-        if path == "/v1/chat/completions" and ("profile" in j or "think" in j):
+        if path == "/v1/chat/completions" and ("profile" in j or "think" in j or "guard" in j):
             try:
                 P.expand(acc, j)
             except ValueError as ex:
@@ -971,7 +1022,16 @@ async def proxy(request):
     want, e = _pick(acc, j.get("model") if isinstance(j, dict) else None)
     if e:
         return e
-    if use_tools and path == "/v1/chat/completions":
+    if path == "/v1/chat/completions" and isinstance(j, dict) and "fit" in j:
+        try:
+            await Cmp.fit(acc, j, want)
+        except (ValueError, TypeError) as ex:
+            return _err(400, str(ex), "bad_request")
+        body = json.dumps(j).encode()
+    guarded = _guard(acc, j.get("guard") if isinstance(j, dict) else None)
+    if guarded and path != "/v1/chat/completions":    # no way around the filters
+        return _err(403, "filters are active for this account; only /v1/chat/completions, tasks, chats and jobs can be used", "content_filter")
+    if (use_tools or guarded) and path == "/v1/chat/completions":
         return await _agent_response(request, acc, path, j, use_tools, want, keep, stream, prio)
     rid = _begin(path, stream, keep, acc["name"], prio, body.decode("utf8", "replace"))
     cid = request.headers.get("x-client-id")          # lets POST /admin/cancel stop this request (see cancel())
@@ -1178,6 +1238,13 @@ def _task_body(t, inp, model):
 
 
 async def _task_run_one(name, t, inp, acc):
+    g = _guard(acc)
+    if g:
+        try:
+            inp = json.loads(Gd.clean_messages(g, [{"role": "user", "content": json.dumps(inp, ensure_ascii=False)}])[0]["content"])
+            t = {**t, "instructions": Gd.clean_messages({**g, "max_input_chars": 0}, [{"role": "user", "content": t["instructions"]}])[0]["content"]}
+        except Gd.Blocked as ex:
+            return {"ok": False, "status": 400, **_blocked(acc, f"/v1/tasks/{name}/run", str(ex), "question")["error"], "error": f"blocked by a filter (question): {ex}"}
     want, e = _pick(acc, t.get("model"))
     if e:
         return {"ok": False, "error": json.loads(e.body)["error"]["message"], "status": e.status_code}
@@ -1204,6 +1271,11 @@ async def _task_run_one(name, t, inp, acc):
     _finish(rid, 200, tm, j.get("usage"))
     ch = j["choices"][0]
     raw = ch["message"].get("content") or ""
+    if g:
+        try:
+            raw = Gd.Filter(g["output"], g["words_output"])(raw)
+        except Gd.Blocked as ex:
+            return {"ok": False, "status": 400, "error": f"blocked by a filter (answer): {ex}"}
     res = {"ok": True, "output": raw.strip(), "model": model, "finish_reason": ch.get("finish_reason"),
            "tokens": {"cached": tm.get("cache_n"), "new": tm.get("prompt_n"), "output": tm.get("predicted_n")},
            "seconds": {"prefill": round(tm.get("prompt_ms", 0) / 1000, 2), "decode": round(tm.get("predicted_ms", 0) / 1000, 2),
@@ -1416,7 +1488,11 @@ def _chat_opts(chat, j):
 
 def _history(chat, msgs):
     out = [{"role": "system", "content": chat["system"]}] if (chat.get("system") or "").strip() else []
+    if (chat.get("settings") or {}).get("summary"):
+        out = [Cmp.with_summary(out, chat["settings"]["summary"])]
     for m in msgs:
+        if (m.get("meta") or {}).get("compacted"):                     # covered by the summary
+            continue
         out += (m.get("meta") or {}).get("tool_messages") or []      # tool calls and results before this answer
         d = {"role": m["role"], "content": m["content"]}
         if m["role"] == "assistant" and m.get("reasoning"):
@@ -1430,15 +1506,16 @@ async def _chat_complete(acc, path, chat, messages, opts, client_id=None, contin
     want, e = _pick(acc, opts.get("model") or chat.get("model"))
     if e:
         return None, e
-    if opts.get("use_tools"):
+    if opts.get("use_tools") or _guard(acc, opts.get("guard")):
         try:
-            names = _tool_names(opts["use_tools"], messages, acc)
+            Gd.check(opts.get("guard") or {})
+            names = _tool_names(opts.get("use_tools"), messages, acc)
         except ValueError as ex:
             return None, _err(400, str(ex), "bad_request")
         cfg = _models()[want or _primary() or _config().get("MODEL")]
         t0 = time.time()
         r, ed = await _agent_collect(_agent(acc, path, {
-            "messages": messages, "temperature": float(opts.get("temperature", 0.7)),
+            "messages": messages, "guard": opts.get("guard"), "temperature": float(opts.get("temperature", 0.7)),
             "max_tokens": int(opts.get("max_tokens") or cfg.get("max_tokens") or 1024),
             "chat_template_kwargs": {"enable_thinking": bool(opts.get("think", False))}}, names, want, _keep_cap(acc, opts.get("keep_alive")), client_id))
         if ed:
@@ -1563,6 +1640,8 @@ async def chat_action(request):
       regenerate  {overrides}: replace the last answer with a new one to the same question.
       continue    {overrides}: extend the last answer where it stopped (cut off at max_tokens or cancelled).
       rewind      {"n": 1} drop the last n messages, or {"to": message_id} keep up to and including that message.
+      compact     {"keep": 2}: sum up all but the newest exchanges; they stay stored but the model no longer gets them.
+                  Chat setting "auto_compact": true does it by itself when the context is nearly full.
       fork        {"at": message_id?, "title"?}: new chat with a copy of the messages up to "at" (default: all).
     Send header X-Client-Id to be able to stop a running call with POST /admin/cancel."""
     if not _authorized(request):
@@ -1578,9 +1657,26 @@ async def chat_action(request):
     path = f"/v1/chats/{action}"
     async with chat_locks[cid]:                       # one change at a time per chat
         msgs = A.messages(cid)
+        if action == "compact":
+            try:
+                keep, _ = Cmp._args(j)
+            except ValueError as ex:
+                return _err(400, str(ex), "bad_request")
+            r, e = await Cmp.compact_chat(acc, chat, keep, cli)
+            return e or JSONResponse(r)
         if action == "messages":
             if not isinstance(j.get("content"), str) or not j["content"]:
                 return _err(400, '"content" (a non-empty string) is required', "bad_request")
+            opts = _chat_opts(chat, j)
+            if opts.get("auto_compact"):
+                want, e = _pick(acc, opts.get("model") or chat.get("model"))
+                if e:
+                    return e
+                if Cmp.nearly_full(chat, msgs, want or _primary() or _config()["MODEL"]):
+                    r, e = await Cmp.compact_chat(acc, chat, 1, cli, opts)
+                    if e:
+                        return e
+                    chat, msgs = A.chat_get(acc["name"], cid), A.messages(cid)
             hist = _history(chat, msgs) + [{"role": "user", "content": j["content"]}]
             res, e = await _chat_complete(acc, path, chat, hist, _chat_opts(chat, j), cli)
             if e:
@@ -1648,7 +1744,7 @@ async def chat_action(request):
             for m in upto:
                 A.add_message(new["id"], m["role"], m["content"], m["reasoning"], m["meta"])
             return JSONResponse({**new, "n_messages": len(upto)})
-    return _err(404, f"unknown action {action!r}: messages, regenerate, continue, rewind, fork", "not_found")
+    return _err(404, f"unknown action {action!r}: messages, regenerate, continue, rewind, compact, fork", "not_found")
 
 
 async def healthz(request):
@@ -1705,6 +1801,7 @@ import projects as P                     # these need the functions above
 import admin as Adm
 import auth as Auth
 import context as Ctx
+import compact as Cmp
 import hub as H
 import fake
 
@@ -1716,7 +1813,7 @@ app = Starlette(
         Route("/admin/unload", admin_unload, methods=["POST"]), Route("/admin/keepalive", admin_keepalive, methods=["POST"]),
         Route("/admin/cancel", cancel, methods=["POST"]),
         Route("/v1/cancel", cancel, methods=["POST"]),
-        Route("/v1/tools", tools_list), Route("/v1/tools/{name}", tool_call, methods=["POST"]), *P.routes, *Adm.routes, *Auth.routes, *Ctx.routes,
+        Route("/v1/tools", tools_list), Route("/v1/tools/{name}", tool_call, methods=["POST"]), *P.routes, *Adm.routes, *Auth.routes, *Ctx.routes, *Cmp.routes,
         Route("/v1/chats", chats, methods=["GET", "POST"]),
         Route("/v1/chats/{cid}", chat_item, methods=["GET", "PATCH", "DELETE"]),
         Route("/v1/chats/{cid}/{action}", abortable(chat_action), methods=["POST"]),

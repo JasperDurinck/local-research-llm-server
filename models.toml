@@ -3,7 +3,7 @@
 # Optional per-model serving settings, overriding config.env: parallel (slots), ctx_per_slot (tokens),
 # extra_args (llama-server flags), max_tokens (chat page default), chat_template (path under the repo; overrides the GGUF's template). UI hints: chat = false hides the model from the chat page selector;
 # reasoning = "toggle" (default: thinking on/off) | "effort" (low/medium/high) | "always" (always thinks in chat) | "none".
-# think_off_ban = token the gateway bans (logit_bias) when thinking is off, for models that think regardless.
+# think_off_ban = token(s) the gateway bans (logit_bias) when thinking is off, for models that think regardless.
 
 ["qwen3.5-0.8b"]
 repo = "unsloth/Qwen3.5-0.8B-GGUF"
@@ -123,7 +123,7 @@ extra_args = "--load-mode none"   # mmap + CPU repacking held the weights twice
 parallel = 2            # 2 slots x 40960 tokens: 32k answer + 8k prompt; only 6 of 24 layers have attention, KV ~12 KB/token (~1 GB)
 ctx_per_slot = 40960
 max_tokens = 32768      # chat page default for this model (it always thinks)
-think_off_ban = "<think>"   # with thinking off the gateway bans this token: the template switch alone does not stop it
+think_off_ban = ["<think>", "</think>"]   # with thinking off the gateway bans these tokens: the template switch alone does not stop it
 
 ["granite-4.1-8b"]
 repo = "ibm-granite/granite-4.1-8b-GGUF"
