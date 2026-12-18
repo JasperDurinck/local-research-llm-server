@@ -341,7 +341,7 @@ async def ensure_loaded(model=None, rid=None):
             await asyncio.sleep(1.0)
         for n in evict:
             await _stop(n, f"unloaded to make room for {want}")
-        life["starting"] = want
+        life.update(starting=want, started=time.time())
         t0 = time.time()
         try:
             rc, out = await _run("backend.sh", want)
@@ -423,6 +423,23 @@ def _model_state(name, now):
             "unload_in_s": None if u is None else round(u, 1), "keep_alive": _ka_view(name, now)}
 
 
+def _load_progress(name):
+    """How far a starting model server is: the share of the model file it has read (or mapped into memory), and an estimate of the
+    time left. llama-server does not tell. Stays at 99% while it prepares after reading."""
+    took = time.time() - life.get("started", time.time())
+    out = {"model": name, "percent": 0, "elapsed_s": round(took, 1), "left_s": None}
+    try:
+        pid, size = _pid(name), (ROOT / "models" / _all_models()[name]["file"]).stat().st_size
+        read = int(Path(f"/proc/{pid}/io").read_text().split("rchar:")[1].split()[0])
+        part = min(0.99, max(read, _rss(pid)) / size)
+        out["percent"] = int(part * 100)
+        if part > 0.05:
+            out["left_s"] = round(took * (1 - part) / part)
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        pass
+    return out
+
+
 def _state():
     """Summary for the UI: top-level fields describe the model a request without a model name would use (the
     loading one while a load runs); "loaded" lists every model server."""
@@ -432,6 +449,7 @@ def _state():
     per = [_model_state(n, now) for n in sorted(set(_loaded()) | ({life["starting"]} - {None}))]
     p = next((s for s in per if s["model"] == prim), None) or _model_state(cfg.get("MODEL"), now)
     return {
+        "loading": _load_progress(life["starting"]) if life["starting"] else None,
         "state": p["state"], "model": prim, "default_model": cfg.get("MODEL"),
         "idle_unload_min": _idle_min(), "inflight": len(inflight),
         "idle_s": p["idle_s"], "unload_in_s": p["unload_in_s"], "keep_alive": p["keep_alive"],
@@ -825,6 +843,8 @@ async def _agent(acc, path, body, names, want, keep, client_id=None, priority=1)
                             ttft = time.time() - inflight[rid]["start"]
                         if d.get("content") or d.get("reasoning_content"):
                             yield j
+                    if j.get("prompt_progress") and not (text or think or calls):      # only sent if the client set return_progress
+                        yield {"object": "chat.completion.chunk", "choices": [], "prompt_progress": j["prompt_progress"]}
                 if live:                       # what was held back
                     d = {k: t for k, st in live.items() if (t := st.end())}
                     text, think = text + d.get("content", ""), think + d.get("reasoning_content", "")

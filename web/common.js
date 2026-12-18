@@ -19,7 +19,7 @@ const LLM={me:null,
  // run an action from a button: disabled while it runs, errors shown
  act:(fn,done)=>async ev=>{const b=ev&&ev.currentTarget;if(b&&b.tagName==='BUTTON')b.disabled=true;try{const r=await fn(ev);if(done)toast(done);return r}catch(e){toast(e.message)}finally{if(b)b.disabled=false}},
  async signOut(){await fetch('/v1/logout',{method:'POST',headers:LLM.headers()});location.href='/login'},
- poll(fn,ms){const go=async()=>{if(!document.hidden)try{await fn()}catch(e){}LLM.timer=setTimeout(go,ms)};go()},
+ poll(fn,ms){const go=async()=>{let next;if(!document.hidden)try{next=await fn()}catch(e){}setTimeout(go,typeof next==='number'?next:ms)};go()},
  async start(active){ // sign-in check + page frame; returns the account
   const old=localStorage.getItem('llm_key'); // older versions kept the key here: swap it for a session
   if(old){await fetch('/v1/login',{method:'POST',headers:LLM.headers(),body:JSON.stringify({key:old})}).catch(()=>{});localStorage.removeItem('llm_key')}
@@ -33,6 +33,9 @@ const LLM={me:null,
   document.addEventListener('click',()=>{menu.hidden=true});
   const main=$('main');const shell=h('div',{class:'shell'});document.body.prepend(h('button',{id:'burger','aria-label':'Menu',onclick:e=>{e.stopPropagation();side.classList.toggle('open')}},'☰'),shell);shell.append(side,main);main.onclick=()=>side.classList.remove('open');
   return me}};
+// what the server says about a model that is being loaded: {model, percent, elapsed_s, left_s}
+function loadText(l){return 'Loading '+l.model+': '+l.percent+'%'+(l.percent>=99?', almost ready':l.left_s!=null?', about '+dur(Math.max(1,l.left_s))+' left':'')}
+function loadBar(l){return h('div',{class:'loading'},h('div',{class:'smalltext muted'},loadText(l)),h('div',{class:'bar',role:'progressbar','aria-valuenow':String(l.percent),'aria-valuemin':'0','aria-valuemax':'100','aria-label':'Loading '+l.model},h('i',{style:`width:${l.percent}%`})))}
 function field(label,help,control){return h('div',{class:'field'},h('div',null,h('div',null,label),help&&h('div',{class:'help'},help)),h('div',null,control))}
 function showSecret(title,secret,note){const d=h('dialog',null,h('h2',null,title),h('p',{class:'muted'},note||'Copy it now. It is shown only once.'),h('pre',null,secret),h('div',{class:'row'},h('button',{class:'primary',onclick:()=>{navigator.clipboard&&navigator.clipboard.writeText(secret).then(()=>toast('Copied'))}},'Copy'),h('button',{onclick:()=>{d.close();d.remove()}},'Close')));document.body.append(d);d.showModal()}
 function ask(title,text,yes){return new Promise(res=>{const d=h('dialog',null,h('h2',null,title),h('p',{class:'muted'},text),h('div',{class:'row'},h('button',{class:'primary',onclick:()=>end(true)},yes),h('button',{onclick:()=>end(false)},'Cancel')));const end=v=>{d.close();d.remove();res(v)};d.oncancel=()=>end(false);document.body.append(d);d.showModal()})}

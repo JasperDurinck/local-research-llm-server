@@ -118,6 +118,8 @@ def chunks(body, o):
     base = {k: v for k, v in _base(body, o, "chat.completion.chunk").items() if k not in ("usage", "timings")}
     one = lambda d, f=None, **kw: {**base, "choices": [{"index": 0, "delta": d, "finish_reason": f}], **kw}
     pause = o.get("token_delay_ms", 0) / 1000
+    if body.get("return_progress"):
+        yield 0, {**base, "choices": [], "prompt_progress": {"total": o["n_in"], "cache": 0, "processed": o["n_in"], "time_ms": 1}}
     yield 0, one({"role": "assistant", "content": ""})
     if o.get("reasoning"):
         yield 0, one({"reasoning_content": o["reasoning"]})

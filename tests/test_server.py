@@ -74,6 +74,12 @@ async def main():
         s, r = await call("POST", "/v1/chat/completions", msg(model="fake", use_tools="math", fake={"tool_calls": [{"name": "calculator", "arguments": {"expression": "6*7"}}]}), KA); ok(r["tool_runs"][0]["result"]["result"] == 42 and "tool result" in r["choices"][0]["message"]["content"], "fake drives the real tool loop", r)
         s, r = await call("PUT", "/v1/tasks/ft", {"instructions": "x", "model": "fake", "schema": {"type": "object", "properties": {"label": {"enum": ["up", "down"]}}}}, KA); s, r = await call("POST", "/v1/tasks/ft/run", {"input": "x"}, KA); ok(r["output"] == {"label": "up"}, "fake task fits the schema", r)
 
+        f = TMP / "models"; f.mkdir(exist_ok=True); rss = G._rss(os.getpid()); keep = G._pid, G._all_models, G.ROOT; (f / "w.gguf").write_bytes(b""); os.truncate(f / "w.gguf", 10**13)
+        G._pid, G._all_models, G.ROOT = (lambda n: os.getpid()), (lambda: {"w": {"file": "w.gguf"}}), TMP; G.life.update(starting="w", started=time.time() - 10); p = G._load_progress("w"); ok(p["percent"] == 0 and p["left_s"] is None and p["elapsed_s"] >= 10, "loading: at the start no guess of the time", p)
+        os.truncate(f / "w.gguf", 1000); ok(G._load_progress("w")["percent"] == 99, "never 100% before it is ready"); done_ = int(open("/proc/self/io").read().split("rchar:")[1].split()[0]); os.truncate(f / "w.gguf", max(done_, rss) * 2); p = G._load_progress("w"); ok(45 <= p["percent"] <= 55 and 8 <= p["left_s"] <= 13, "half read: about as long again", p)
+        (f / "w.gguf").unlink(); ok(G._load_progress("w")["percent"] == 0, "no file: no error"); G._pid, G._all_models, G.ROOT = keep; G.life["starting"] = None
+        r = await raw.post("/v1/chat/completions", json=msg("a b", model="fake", stream=True, use_tools="math", return_progress=True), headers={"Authorization": f"Bearer {KA}"}); ok('"prompt_progress"' in r.text, "reading progress is passed on")
+
         # machine settings, models, manifest
         s, r = await call("PUT", "/admin/machine", {"THREADS": 2, "JOB_HOURS": "22-6"}); ok(C.config()["THREADS"] == "2", "machine setting saved")
         for bad in ({"CORES": "0-999"}, {"THREADS": "2; rm -rf /"}, {"EXTRA_ARGS": "--x"}, {"HOST": "0.0.0.0"}, {"MODEL": "nope"}): s, r = await call("PUT", "/admin/machine", bad); ok(s == 400, f"refused: {bad}", r)

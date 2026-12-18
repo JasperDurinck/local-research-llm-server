@@ -6,8 +6,8 @@
    h('pre',null,h('code',null,`from openai import OpenAI\nclient = OpenAI(base_url="${location.origin}/v1", api_key="YOUR_KEY")\nr = client.chat.completions.create(model="${me.models.find(m=>m!=='fake')||'fake'}", messages=[{"role": "user", "content": "Hello"}])\nprint(r.choices[0].message.content)`)),h('a',{href:'/v1/help',target:'_blank'},'Full API guide')));
  if(me.built_in_admin)p.insertBefore(h('div',{class:'notice'},'You are signed in with the master key. Create a personal admin account with a password: sign out, then choose "Create an account" and use the master key as the token.'),st);
  LLM.poll(async()=>{const s=await LLM.get('/admin/state'),t=s.turn;const l=s.loaded.filter(m=>m.state==='ready');
-  st.replaceChildren(h('div',{class:'card row between'},h('div',null,h('b',null,s.state==='starting'?'Loading '+s.model+'…':l.length?l.map(m=>m.model).join(', ')+(l.length>1?' are loaded':' is loaded'):'No model is loaded'),
-   h('div',{class:'muted smalltext'},l.length||s.state==='starting'?`${t.running} running, ${t.waiting} waiting`:'The first request loads one; that takes a moment.')),h('a',{href:'/models'},'Models')))},4000);
+  st.replaceChildren(h('div',{class:'card row between'},h('div',{class:'grow'},s.loading?loadBar(s.loading):h('b',null,l.length?l.map(m=>m.model).join(', ')+(l.length>1?' are loaded':' is loaded'):'No model is loaded'),
+   h('div',{class:'muted smalltext'},l.length||s.state==='starting'?`${t.running} running, ${t.waiting} waiting`:'The first request loads one; that takes a moment.')),h('a',{href:'/models'},'Models')));if(s.loading)return 700},4000);
  const d=await LLM.get('/v1/usage?days=30'),sum=k=>d.by_day.reduce((a,x)=>a+x[k],0);
  u.append(h('div',{class:'grid'},[['Requests, 30 days',fmt(sum('requests'))],['Tokens written',fmt(sum('output_tokens'))],['Compute time',dur(sum('compute_s'))],...(me.limits.tokens_per_day?[['Tokens left today',fmt(Math.max(0,me.limits.tokens_per_day-me.limits.tokens_today))]]:[])].map(([t,v])=>h('div',{class:'card'},h('div',{class:'muted smalltext'},t),h('div',{class:'big'},v)))));
 })();
