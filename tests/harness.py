@@ -93,11 +93,11 @@ T.httpx = type("H", (), {"AsyncClient": ToolClient, "HTTPError": httpx.HTTPError
 
 @contextlib.asynccontextmanager
 async def server():
-    A.db(); A.registration_token(); G.W.init(); G.Web.init(); G.B.init(); A.set_settings({"registration": "open"})
+    A.db(); A.registration_token(); G.W.init(); G.Web.init(); G.B.init(); G.Tk.init(); A.set_settings({"registration": "open"})
     G.life_lock = asyncio.Lock()
     G.client = _Client(transport=httpx.MockTransport(backend), mounts={"all://fake": G.fake.Transport()})
     G.P.wake = asyncio.Event()
-    w = asyncio.create_task(G.P.worker())
+    w, tl = asyncio.create_task(G.P.worker()), asyncio.create_task(G.Tk.loop())
     async with _Client(transport=httpx.ASGITransport(app=G.app), base_url="http://t", timeout=20) as c:
         async def call(method, path, body=None, key="master-key", **h):
             r = await c.request(method, path, json=body, headers={**({"Authorization": f"Bearer {key}"} if key else {}), **h})
@@ -105,7 +105,7 @@ async def server():
             except ValueError: return r.status_code, r.text
         call.raw = c
         yield call
-    w.cancel()
+    w.cancel(); tl.cancel()
 
 
 fails = []

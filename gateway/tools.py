@@ -4,7 +4,7 @@ Add a tool: write a function and decorate it with @tool(set, description, params
 chats, searchable, and callable directly with POST /v1/tools/{name}. All tools are read-only: no shell, no file
 access, no arbitrary URLs. "web" and "market" tools send the model's arguments to the public API named in `host`.
 """
-import ast, asyncio, datetime as dt, json, math, operator, re, statistics
+import ast, asyncio, contextlib, datetime as dt, json, math, operator, re, statistics
 from decimal import Decimal
 from fractions import Fraction
 from zoneinfo import ZoneInfo
@@ -404,10 +404,10 @@ INDEX = {n: _index(n, t) for n, t in TOOLS.items()}
 
 
 def search(text, k=3, min_score=2.0, extra=None):
-    """Keyword retrieval over names/keywords (weight 2) and descriptions (weight 0.5). Returns [(name, score)]."""
-    q = _words(text)
-    sc = [(n, 2.0 * len(q & kw) + 0.5 * len(q & de)) for n, (kw, de) in
-          {**INDEX, **{n: _index(n, t) for n, t in (extra or {}).items() if not t.get("manual")}}.items()]
+    """Keyword retrieval over names/keywords (weight 2) and descriptions (weight 0.5; 1 for a tool without keywords). Returns [(name, score)]."""
+    q, more = _words(text), {n: t for n, t in (extra or {}).items() if not t.get("manual")}
+    sc = [(n, 2.0 * len(q & kw) + (1.0 if n in more and not more[n]["keywords"] else 0.5) * len(q & (de - kw))) for n, (kw, de) in
+          {**INDEX, **{n: _index(n, t) for n, t in more.items()}}.items()]
     return sorted([x for x in sc if x[1] >= min_score], key=lambda x: -x[1])[:k]
 
 
@@ -418,11 +418,13 @@ WEAK = _words("who explain history definition fact look up down capital born pop
 ABOUT = re.compile(r"\bwho (?:is|was|are|were) (?!you\b|we\b|i\b|they\b|he\b|she\b|this\b|that\b|the\b|it\b)\w|\bwikipedia\b", re.I)
 
 
-def pick(text, extra=None):
-    """The tools "auto" offers for one question, best first: nothing if it can be answered in plain words."""
+def pick(text, extra=None, only=None):
+    """The tools "auto" offers for one question, best first: nothing if it can be answered in plain words. only: choose among these."""
     q, digit = _words(text), bool(re.search(r"\d", text))
     out = ["calculator"] if needs_calculator(text) else []
-    for n, _ in search(text, extra=extra):
+    for n, _ in search(text, 3 if only is None else 99, extra=extra):
+        if only is not None and n not in only:
+            continue
         if n not in TOOLS:                                  # tools of a project: its own keywords decide
             out.append(n)
             continue
@@ -433,17 +435,26 @@ def pick(text, extra=None):
             out.append(n)
     if ABOUT.search(text) and "wikipedia" in TOOLS:
         out.append("wikipedia")
-    return list(dict.fromkeys(out))
+    out = list(dict.fromkeys(out))
+    return out if only is None else [n for n in out if n in only][:4]
 
 
 def select(spec, user_texts=(), extra=None):
-    """Tool names for a "use_tools" value: "auto"/True, "all", or a list/comma string of tool and set names.
+    """Tool names for a "use_tools" value: "auto"/True, "all", a list/comma string of tool and set names, or {"auto": [names], "always": [names]}:
+    auto, but only among these, plus some that are always there.
     auto = for every user message so far: the calculator if there is something to work out, and the best matches, in order of first
     appearance. Nothing for a plain question. A follow-up that needs nothing new keeps the same prompt, so the cache stays valid."""
     if not spec:
         return []
     cat = {**TOOLS, **(extra or {})}         # "manual" tools (they may change something) must be named explicitly
     sets = {t["set"] for t in cat.values()}
+    if isinstance(spec, dict):
+        if set(spec) - {"auto", "always"} or not all(isinstance(v, list) for v in spec.values()):
+            raise ValueError('"use_tools" as an object takes "auto" and "always", each a list of names')
+        out, only = select(spec.get("always"), (), extra), select(spec.get("auto"), (), extra)
+        for t in user_texts:
+            out += [n for n in pick(t, extra, only) if n not in out]
+        return out[:max(8, len(select(spec.get("always"), (), extra)))]
     if spec is True or spec == "auto":
         out = []
         for t in user_texts:
@@ -552,7 +563,7 @@ def render(result):
 
 
 # ---------- HTTP tools: an application's own API as tools ----------
-HTTP_FIELDS = {"tiers", "description", "parameters", "required", "url", "method", "headers", "set", "keywords", "timeout", "shared"}
+HTTP_FIELDS = {"tiers", "description", "parameters", "required", "url", "method", "headers", "set", "keywords", "timeout", "shared", "read_only", "server"}
 HTTP_NAME = re.compile(r"^[a-z][a-z0-9_]{1,39}$")
 TYPES = {"string", "number", "integer", "boolean", "array"}
 
@@ -598,10 +609,13 @@ def check_http_tool(name, d, hosts):
         raise ValueError('"headers" must map header names to strings')
     if hosts is not None and any(v.startswith("env:") for v in h.values()):
         raise ValueError("only the admin can use secrets from .env")
+    for k in ("shared", "read_only"):
+        if not isinstance(d.get(k, False), bool):
+            raise ValueError(f'"{k}" must be true or false')
     t = d.get("timeout", 15)
     if isinstance(t, bool) or not isinstance(t, (int, float)) or not 1 <= t <= 60:
         raise ValueError('"timeout" must be 1 to 60 seconds')
-    for k in ("set", "keywords"):
+    for k in ("set", "keywords", "server"):
         if not isinstance(d.get(k, ""), str):
             raise ValueError(f'"{k}" must be a string')
     if d.get("set") and (not HTTP_NAME.match(d["set"]) or d["set"] in SETS or d["set"] in TOOLS or d["set"] in ("all", "auto")):
@@ -610,7 +624,8 @@ def check_http_tool(name, d, hosts):
 
 
 def http_tool(name, d):
-    """A definition as a TOOLS entry. Anything but GET may change something, so it is never loaded by auto/all/set."""
+    """A definition as a TOOLS entry. Anything but GET may change something, so it is never loaded by auto/all/set, unless its maker
+    says that it only reads ("read_only": true)."""
     async def call(**args):
         args = {k: v for k, v in args.items() if v is not None}
         def fill(m):
@@ -633,10 +648,40 @@ def http_tool(name, d):
             raise ToolError(f"{name} is not reachable ({type(e).__name__})") from None
         text = data.decode("utf8", "replace")
         if not 200 <= r.status_code < 300:
+            with contextlib.suppress(ValueError, AttributeError):      # the standard way to say what was wrong: {"error": "..."}
+                if isinstance(why := json.loads(text).get("error"), str):
+                    raise ToolError(why[:300])
             raise ToolError(f"{name} answered HTTP {r.status_code}: {text[:300]}")
         try:
             return json.loads(text)
         except ValueError:
             return text
     return dict(name=name, set=d.get("set") or "custom", description=d["description"], params=d["parameters"], required=d["required"],
-                keywords=d.get("keywords", ""), fn=call, host=host_of(d["url"]), manual=d["method"] != "GET", shared=bool(d.get("shared")))
+                keywords=d.get("keywords", ""), fn=call, host=host_of(d["url"]), manual=d["method"] != "GET" and not d.get("read_only"), shared=bool(d.get("shared")))
+
+
+# ---------- tool servers: the standard way to offer tools (docs/TOOLS.md, client/llm_tools.py) ----------
+SERVER_FIELDS = {"name", "description", "parameters", "required", "keywords", "read_only", "timeout"}
+
+
+async def read_server(url, headers, hosts):
+    """GET {url}/tools -> {name: checked definition}. Each tool is called with POST {url}/tools/{name}. Raises ValueError."""
+    if not isinstance(url, str) or not isinstance(headers, dict):
+        raise ValueError('give "url" (and "headers" as an object)')
+    url = url.strip().rstrip("/")
+    check_http_tool("probe", {"description": "x", "url": url + "/tools", "headers": headers}, hosts)       # the address, before anything is sent to it
+    r = await http_tool("the tool server", check_http_tool("probe", {"description": "x", "url": url + "/tools", "headers": headers}, hosts))["fn"]()
+    ls = r.get("tools") if isinstance(r, dict) else None
+    if not isinstance(ls, list) or not 1 <= len(ls) <= 50 or not all(isinstance(t, dict) and isinstance(t.get("name"), str) for t in ls):
+        raise ValueError(f'{url}/tools must answer {{"tools": [{{"name", "description", "parameters"}}, ...]}} with 1 to 50 tools')
+    name, out = r.get("name"), {}
+    for t in ls:
+        if extra := set(t) - SERVER_FIELDS:
+            raise ValueError(f"tool {t['name'][:40]!r}: unknown field(s) {sorted(extra)}")
+        d = {k: v for k, v in t.items() if k != "name"} | {"url": f"{url}/tools/{t['name']}", "method": "POST", "server": url, **({"headers": headers} if headers else {}),
+                                                          **({"set": name} if name else {})}
+        try:
+            out[t["name"]] = check_http_tool(t["name"], d, hosts)
+        except ValueError as e:
+            raise ValueError(f"tool {t['name'][:40]!r}: {e}") from None
+    return out

@@ -13,7 +13,7 @@ import app as G
 import guard as Gd
 import tools as T
 
-PROFILE_FIELDS = {"description": str, "system": str, "info": str, "use_tools": (str, list, bool), "think": bool,
+PROFILE_FIELDS = {"description": str, "system": str, "info": str, "use_tools": (str, list, bool, dict), "think": bool,
                   "guard": dict, "agent": bool, "tiers": list, "max_tokens": int, "temperature": (int, float), "model": str, "shared": bool}
 PROFILE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 MAX_INFO = 40_000                 # characters, about 10k tokens: minutes of reading on a CPU, then cached
@@ -116,6 +116,78 @@ def custom_tools(acc):
     return out
 
 
+# ---------- which tools the chat page uses: each account chooses for itself ("use_tools": "mine") ----------
+WHEN = ("auto", "always", "off")
+
+
+def my_tools(acc):
+    """{"when", "tools": [...]}: every tool this account can use, with whether it is on. Until someone chooses, all tools that only read are on."""
+    c, p, own = A.item_get(acc["name"], "choice", "tools") or {}, G.Pol.of(acc), A.items(acc["name"], "tool")
+    extra = {**custom_tools(acc), **agent_tool(acc)}
+    on = c.get("tools", {})
+    return {"when": c.get("when") or ("auto" if A.settings()["chat_tools"] else "off"), "tools": [
+        {"name": n, "set": t["set"], "description": t["description"], "parameters": t["params"], "required": t["required"], "host": t["host"], "custom": n in extra,
+         "mine": n in own, "shared": bool(t.get("shared")), "changes": bool(t.get("manual")) and n != "ask_agent", "on": bool(on.get(n, not t.get("manual")))}
+        for n, t in {**T.TOOLS, **extra}.items() if G.Pol.may_use(p, n)]}
+
+
+def my_spec(acc):
+    c = my_tools(acc)
+    on, cat = [t["name"] for t in c["tools"] if t["on"]], {**T.TOOLS, **custom_tools(acc)}
+    if c["when"] == "off" or not on:
+        return None
+    if c["when"] == "always":
+        return on
+    always = [n for n in on if n == "ask_agent" or cat[n].get("manual")]          # these are never found by keywords
+    return {"auto": [n for n in on if n not in always], "always": always}
+
+
+async def choice(request):
+    """GET /v1/me/tools. PUT {"when"?: "auto" | "always" | "off", "tools"?: {name: true | false}}; names that are left out stay as they were."""
+    if not G._authorized(request):
+        return G._err(401, "invalid or missing API key", "auth")
+    acc = request.state.acc
+    if request.method == "PUT":
+        j, c = await G._json(request), A.item_get(acc["name"], "choice", "tools") or {}
+        names = {t["name"] for t in my_tools(acc)["tools"]}
+        if not isinstance(j, dict) or set(j) - {"when", "tools"} or j.get("when", "auto") not in WHEN or not isinstance(j.get("tools", {}), dict) \
+                or not all(n in names and isinstance(v, bool) for n, v in j.get("tools", {}).items()):
+            return G._err(400, 'body: {"when": "auto", "always" or "off", "tools": {name: true or false}} with tools from GET /v1/me/tools', "bad_request")
+        A.item_put(acc["name"], "choice", "tools", {**c, **({"when": j["when"]} if "when" in j else {}), "tools": {**c.get("tools", {}), **j.get("tools", {})}})
+    return JSONResponse(my_tools(acc))
+
+
+async def import_tools(request):
+    """POST /v1/tools/_import {"url", "headers"?, "shared"?}: add all tools of a tool server; doing it again updates them."""
+    if not G._authorized(request):
+        return G._err(401, "invalid or missing API key", "auth")
+    acc, j = request.state.acc, await G._json(request)
+    try:
+        if not isinstance(j, dict) or set(j) - {"url", "headers", "shared"}:
+            raise ValueError('body: {"url": "http://host:port", "headers"?: {...}, "shared"?: true}')
+        if not G.Pol.of(acc)["own_tools"]:
+            raise ValueError("this account may not register its own tools")
+        if j.get("shared") and not G._admin(acc):
+            raise ValueError("only the admin can share with other accounts")
+        have = A.items(acc["name"], "tool")
+        url = str(j.get("url")).strip().rstrip("/")
+        old = {n: d for n, d in have.items() if d.get("server") == url}
+        heads = j["headers"] if "headers" in j else next((d["headers"] for d in old.values() if d.get("headers")), {})      # an update needs no key again
+        shared = j["shared"] if "shared" in j else any(d.get("shared") for d in old.values())
+        found = await T.read_server(url, heads, None if G._admin(acc) else A.settings()["tool_hosts"])
+        if taken := [n for n in found if n in have and n not in old]:
+            raise ValueError(f"you already have other tools with these names: {', '.join(taken)}")
+        if len(have) - len(old) + len(found) > 100:
+            raise ValueError("at most 100 tools per account")
+    except (ValueError, T.ToolError) as e:
+        return G._err(400, str(e), "bad_request")
+    for n in old:
+        A.item_delete(acc["name"], "tool", n)
+    for n, d in found.items():
+        A.item_put(acc["name"], "tool", n, {**d, **({"shared": True} if shared else {})})
+    return JSONResponse({"added": [n for n in found if n not in old], "updated": [n for n in found if n in old], "removed": [n for n in old if n not in found]})
+
+
 # ---------- profiles ----------
 def check_profile(acc, d):
     if not isinstance(d, dict) or set(d) - set(PROFILE_FIELDS):
@@ -127,7 +199,7 @@ def check_profile(acc, d):
         raise ValueError(f"system + info may be at most {MAX_INFO} characters")
     if d.get("shared") and not G._admin(acc):
         raise ValueError("only the admin can share with other accounts")
-    T.select(d.get("use_tools"), (), {**custom_tools(acc), "ask_agent": {"set": "agents", "manual": True}})
+    T.select(d.get("use_tools") if d.get("use_tools") != "mine" else None, (), {**custom_tools(acc), "ask_agent": {"set": "agents", "manual": True}})
     if d.get("agent") and not d.get("description"):
         raise ValueError("an agent needs a description, so that others know when to ask it")
     if d.get("tiers") and (not d.get("shared") or not all(t in A.settings()["tiers"] for t in d["tiers"])):
@@ -204,6 +276,11 @@ async def item(request):
         if kind == "tool":
             if not G.Pol.of(acc)["own_tools"]:
                 raise ValueError("this account may not register its own tools")
+            old = A.item_get(acc["name"], "tool", name) or {}
+            if isinstance(d, dict) and isinstance(d.get("headers"), dict) and "***" in d["headers"].values():     # shown as ***: not changed
+                if T.host_of(str(d.get("url"))) != T.host_of(old.get("url", "")):
+                    raise ValueError("the address changed: enter the values of the headers again")
+                d["headers"] = {k: old.get("headers", {}).get(k, v) if v == "***" else v for k, v in d["headers"].items()}
             d = T.check_http_tool(name, d, None if G._admin(acc) else A.settings()["tool_hosts"])
             if d.get("shared") and not G._admin(acc):
                 raise ValueError("only the admin can share with other accounts")
@@ -303,7 +380,7 @@ async def worker():
                 await asyncio.sleep(5)
                 continue
             t0 = time.time()
-            while (G.inflight or G.agents) and time.time() - t0 < MAX_WAIT_FOR_IDLE_S:
+            while (any(i["priority"] < 2 for i in G.inflight.values()) or G.agents) and time.time() - t0 < MAX_WAIT_FOR_IDLE_S:
                 await asyncio.sleep(0.5)
             if A.job_start(job["id"]):               # False: cancelled while waiting
                 await run_job(job)
@@ -332,7 +409,7 @@ async def jobs(request):
         return G._err(400, str(e), "bad_request")
     if (e := G._over_limit(acc)):
         return e
-    if A.jobs_open(acc["name"]) >= (cap := G.Pol.of(acc)["max_queued_jobs"]):
+    if A.jobs_open(acc["name"]) + G.Tk.open_count(acc["name"]) >= (cap := G.Pol.of(acc)["max_queued_jobs"]):
         return G._err(429, "too many unfinished jobs for this account" if cap else "this account may not use background jobs", "rate_limit")
     jid = A.job_create(acc["name"], j["request"], str(j["tag"])[:100] if j.get("tag") else None)
     wake.set()
@@ -366,14 +443,21 @@ async def job(request):
     return JSONResponse(d) if d else G._err(404, f"no job {jid!r}", "not_found")
 
 
+GUIDES = {"": "API_HANDOFF.md", "tasks": "docs/TASKS.md", "tools": "docs/TOOLS.md"}
+
+
 async def help_(request):
-    """The API guide, so an agent only needs the URL. It holds no secrets."""
-    return PlainTextResponse((Path(G.ROOT) / "API_HANDOFF.md").read_text(), media_type="text/markdown; charset=utf-8")
+    """The API guides, so an agent only needs the URL. They hold no secrets."""
+    f = GUIDES.get(request.path_params.get("topic", ""))
+    if f is None:
+        return G._err(404, f"guides: {', '.join(x for x in GUIDES if x)}", "not_found")
+    return PlainTextResponse((Path(G.ROOT) / f).read_text(), media_type="text/markdown; charset=utf-8")
 
 
 routes = [
-    Route("/v1/help", help_),
+    Route("/v1/help", help_), Route("/v1/help/{topic}", help_),
     Route("/v1/profiles", profiles), Route("/v1/profiles/{name}", item, methods=["GET", "PUT", "DELETE"]),
+    Route("/v1/me/tools", choice, methods=["GET", "PUT"]), Route("/v1/tools/_import", import_tools, methods=["POST"]),
     Route("/v1/tools/{name}", item, methods=["GET", "PUT", "DELETE"]),
     Route("/v1/jobs", jobs, methods=["GET", "POST"]), Route("/v1/jobs/{jid}", job, methods=["GET", "DELETE"]),
 ]

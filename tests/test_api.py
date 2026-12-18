@@ -78,6 +78,6 @@ async def main():
         out = await asyncio.gather(*slow); ok(sorted(x[0] for x in out) == [200, 200, 499, 499] and all(x[1]["choices"][0]["finish_reason"] == "cancelled" for x in out if x[0] == 200), "running ones return what they had, waiting ones 499", [x[0] for x in out]); ok(not G.inflight and not G.agents and not G.sched.running and not G.sched.waiting, "nothing leaks", G.inflight, G.agents)
         s, r = await call("POST", "/v1/chat/completions", msg("x" * (G.MAX_BODY + 10)), K); ok(s == 413, "oversized request refused")
         r = await call.raw.get("/"); ok("frame-ancestors 'none'" in r.headers["content-security-policy"], "pages have a content security policy")
-        s, r = await call("GET", "/v1/help", key=None); ok(s == 200 and "Tasks API" in r, "GET /v1/help returns the guide")
+        s, r = await call("GET", "/v1/help", key=None); ok(s == 200 and "Tasks and batches" in r, "GET /v1/help returns the guide")
         s, r = await call("DELETE", "/admin/accounts/proj"); ok(not A.items("proj", "tool") and not A.job_list("proj"), "deleting an account removes its data")
 asyncio.run(main()); done()

@@ -25,7 +25,7 @@ def facts(acc):
         {"what": "Chats", "long": "until you delete them", "who": "you, and the people you share a chat with"},
         {"what": "Projects: files, results and instructions", "long": "until they are deleted; a file keeps its last 20 versions", "who": "the members of the project"},
         {"what": "Answers that nobody came back for", "long": f"up to {live.KEEP_DAYS} days", "who": me_only},
-        {"what": "Background jobs: question and answer", "long": f"{JOB_DAYS} days after they finish", "who": me_only},
+        {"what": "Background jobs and batches: inputs and answers", "long": f"{JOB_DAYS} days after they finish", "who": me_only},
         {"what": "Tasks, profiles and tools you store", "long": "until you delete them", "who": "you; what an admin shares, everyone"},
         {"what": "Request log: time, model, number of tokens", "long": f"{s['log_days']} days", "who": "you and the admins"}]
     if s["log_content"]:

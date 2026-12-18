@@ -17,5 +17,11 @@ G.ensure_loaded = slow_load
 G._models = lambda: {k: v for k, v in G._all_models().items() if k in (MODEL, "qwen3.5-2b", "qwen3.5-4b")} | {G.FAKE: {"file": "", "reasoning": "toggle"}}
 G._load_progress = lambda n: {"model": n, "percent": min(99, int((G.time.time() - G.life["started"]) * 33)), "elapsed_s": 1, "left_s": 2}
 if __name__ == "__main__":
+    import threading
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "examples"))
+    import llm_tools, tool_server                      # a tool server to connect to, on the port + 1000
+    PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 18080
+    T.httpx = httpx
+    threading.Thread(target=llm_tools.server(PORT + 1000, "micro_lab", "demo-key").serve_forever, daemon=True).start()
     print("token", A.registration_token(), flush=True)
-    uvicorn.run(G.app, host="127.0.0.1", port=int(sys.argv[1]) if len(sys.argv) > 1 else 18080, log_level="warning")
+    uvicorn.run(G.app, host="127.0.0.1", port=PORT, log_level="warning")

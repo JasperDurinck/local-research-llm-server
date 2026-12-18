@@ -19,7 +19,8 @@ the new values, and the output is JSON forced by a grammar, so it always parses)
 
     llm.define_task("stock_alert", instructions="...", schema={...}, model="qwen3.5-4b", keep_alive=30)
     llm.run_task("stock_alert", {"ticker": "ASML", "price": 712.4, "prev_close": 735.0})   # -> dict
-    llm.run_tasks("stock_alert", [input1, input2, ...])                                     # -> list, batched
+    llm.run_tasks("stock_alert", [input1, input2, ...])                                     # -> list
+    for r in llm.batch_results(llm.submit("stock_alert", thousands)): ...                   # in the background
 
 Only dependency: httpx. The key is read from ~/.config/local-llm/key (or $LOCAL_LLM_KEY).
 """
@@ -165,12 +166,13 @@ class TaskError(RuntimeError):
 
 
 def define_task(name, instructions, schema=None, model=None, examples=None, max_tokens=256, keep_alive=None,
-                think=False, temperature=0.0, description=None, reasoning_effort=None):
+                think=False, temperature=0.0, description=None, reasoning_effort=None, **more):
     """Create or replace a stored task. schema: JSON Schema of the output (None = plain text).
     examples: [{"input": ..., "output": ...}] few-shot pairs (part of the cached prefix).
     model: None = whatever is loaded (else the default). keep_alive: minutes the model stays loaded after
-    each run (-1 = until changed), so a periodic job does not pay a load every time."""
-    t = {"instructions": instructions, "max_tokens": max_tokens, "think": think, "temperature": temperature}
+    each run (-1 = until changed), so a periodic job does not pay a load every time.
+    more: abstain, probabilities, think_tokens, seed (docs/TASKS.md)."""
+    t = {"instructions": instructions, "max_tokens": max_tokens, "think": think, "temperature": temperature, **more}
     for k, v in (("schema", schema), ("model", model), ("examples", examples), ("keep_alive", keep_alive),
                  ("description", description), ("reasoning_effort", reasoning_effort)):
         if v is not None:
@@ -181,10 +183,10 @@ def define_task(name, instructions, schema=None, model=None, examples=None, max_
     return r.json()
 
 
-def run_task(name, input, full=False):
-    """Run a stored task on one input (dict, list, number or text). Returns the output (dict when the task
-    has a schema); full=True returns the whole result with token counts and timings. Raises TaskError."""
-    r = _http().post(f"/v1/tasks/{name}/run", json={"input": input})
+def run_task(name, input, full=False, context=None):
+    """Run a stored task on one input (dict, list, number or text). Returns the output (dict when the task has a schema; fields the
+    model could not tell are None); full=True returns the whole result with version, probabilities, token counts and timings. Raises TaskError."""
+    r = _http().post(f"/v1/tasks/{name}/run", json={"input": input, **({"context": context} if context is not None else {})})
     res = r.json() if r.headers.get("content-type", "").startswith("application/json") else {"ok": False, "error": r.text}
     if "error" in res and isinstance(res["error"], dict):
         res = {"ok": False, "error": res["error"].get("message")}
@@ -193,14 +195,37 @@ def run_task(name, input, full=False):
     return res if full else res["output"]
 
 
-def run_tasks(name, inputs, full=False):
-    """Run a stored task on many inputs at once (decoded together in the model's slots). Returns a list in
+def run_tasks(name, inputs, full=False, context=None):
+    """Run a stored task on up to 256 inputs; the server decides how many at once. context: facts for all of them, read once. Returns a list in
     input order: outputs, or TaskError objects for the runs that failed (full=True: the result dicts)."""
-    r = _http().post(f"/v1/tasks/{name}/run", json={"inputs": list(inputs)})
+    r = _http().post(f"/v1/tasks/{name}/run", json={"inputs": list(inputs), **({"context": context} if context is not None else {})})
     if r.status_code != 200:
         raise RuntimeError(f"run_tasks {name} -> {r.status_code}: {r.text[:300]}")
     out = r.json()["results"]
     return out if full else [x["output"] if x.get("ok") else TaskError(x) for x in out]
+
+
+def submit(name, inputs, context=None, tag=None):
+    """Start a batch in the background (up to 10,000 inputs; goes on after a restart). Returns its id."""
+    return call("POST", "/v1/batches", {"task": name, "inputs": list(inputs), **({"context": context} if context is not None else {}), **({"tag": tag} if tag else {})})["id"]
+
+
+def batch(bid, wait=0):
+    """Progress of a batch: status, done, ok, failed, abstained, about_s_left. wait: up to 60 s for the end."""
+    return call("GET", f"/v1/batches/{bid}?wait={wait}")
+
+
+def batch_results(bid, follow=True):
+    """The results of a batch, each a dict with "index", as they are finished. follow: wait for the rest."""
+    after = 0
+    while True:
+        r = call("GET", f"/v1/batches/{bid}/results?after={after}")
+        yield from r["results"]
+        if not r["results"]:
+            if not follow or r["status"] not in ("queued", "running"):
+                return
+            batch(bid, 10)
+        after = r["next"]
 
 
 def tasks():

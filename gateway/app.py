@@ -845,7 +845,9 @@ agents = {}                              # key -> {"client_id", "account", "canc
 def _tool_names(spec, messages, acc):
     texts = [m["content"] for m in messages if m.get("role") == "user" and isinstance(m.get("content"), str)]
     p = Pol.of(acc)
-    auto = spec is True or spec == "auto"
+    if spec == "mine":                   # what this person ticked on the page Tools
+        spec = P.my_spec(acc)
+    auto = spec is True or spec == "auto" or isinstance(spec, dict)
     names = T.select(spec, texts, {**P.custom_tools(acc), **P.agent_tool(acc)})
     no = [n for n in names if not Pol.may_use(p, n)]
     if no and not auto and spec != "all" and not (isinstance(spec, str) and spec in T.SETS):
@@ -1345,6 +1347,8 @@ async def cancel_matching(match):
             hit.add(info.get("client_id") or rid)
             if info.get("wait") is not None and not info["wait"].done():
                 info["wait"].cancel()
+            if info.get("work") is not None:             # a task: not streamed, so there is no "resp"
+                info["work"].cancel()
             if info.get("resp") is not None:
                 with contextlib.suppress(Exception):
                     await info["resp"].aclose()
@@ -1367,208 +1371,6 @@ async def cancel(request):
     cid = str(cid)[:64]
     return JSONResponse({"cancelled": await cancel_matching(
         lambda i: i.get("client_id") == cid and (_admin(acc) or i.get("account") == acc["name"]))})
-
-
-# ---------- tasks: fixed instructions + output schema, only the input changes ----------
-TASK_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
-TASK_FIELDS = {"instructions", "schema", "model", "examples", "max_tokens", "temperature", "think",
-               "reasoning_effort", "keep_alive", "description"}
-
-
-def _task_file(account, name):
-    return TASKS / account / f"{name}.json"          # each account has its own task names
-
-
-def _get_task(account, name):
-    if not TASK_NAME.match(name or ""):
-        return None
-    try:
-        return json.loads(_task_file(account, name).read_text())
-    except (OSError, ValueError):
-        return None
-
-
-def _check_task(t, acc):
-    """Validate a task definition; raises ValueError with a readable message."""
-    if not isinstance(t, dict):
-        raise ValueError("the task must be a JSON object")
-    extra = set(t) - TASK_FIELDS
-    if extra:
-        raise ValueError(f"unknown field(s) {sorted(extra)}; allowed: {sorted(TASK_FIELDS)}")
-    if not isinstance(t.get("instructions"), str) or not t["instructions"].strip():
-        raise ValueError('"instructions" (a non-empty string) is required')
-    if t.get("schema") is not None and not isinstance(t["schema"], dict):
-        raise ValueError('"schema" must be a JSON Schema object (or omitted for plain-text output)')
-    if t.get("model") is not None and t["model"] not in _allowed(acc):
-        raise ValueError(f"model {t['model']!r} is not available; available: {', '.join(_allowed(acc))}")
-    ex = t.get("examples") or []
-    if not isinstance(ex, list) or any(not isinstance(e, dict) or set(e) != {"input", "output"} for e in ex):
-        raise ValueError('"examples" must be a list of {"input": ..., "output": ...}')
-    for k, lo, hi in (("max_tokens", 1, 8192), ("temperature", 0, 2)):
-        if k in t and not (isinstance(t[k], (int, float)) and lo <= t[k] <= hi):
-            raise ValueError(f'"{k}" must be a number in [{lo}, {hi}]')
-    if "keep_alive" in t and not isinstance(t["keep_alive"], (int, float)):
-        raise ValueError('"keep_alive" must be minutes (number; -1 = until changed)')
-    if "reasoning_effort" in t and t["reasoning_effort"] not in ("low", "medium", "high"):
-        raise ValueError('"reasoning_effort" must be low, medium or high')
-    return t
-
-
-def _render(x):
-    return x if isinstance(x, str) else json.dumps(x, ensure_ascii=False)
-
-
-def _task_body(t, inp, model):
-    """Chat request for one run. Everything except the last user message is identical across runs, so it is
-    a cached prompt prefix: llama-server only processes the new input."""
-    sys_ = t["instructions"].strip()
-    if t.get("schema"):
-        sys_ += ("\n\nReply with a single JSON object that matches this JSON Schema, and nothing else:\n"
-                 + json.dumps(t["schema"], ensure_ascii=False))
-    msgs = [{"role": "system", "content": sys_}]
-    for e in t.get("examples") or []:
-        msgs += [{"role": "user", "content": _render(e["input"])}, {"role": "assistant", "content": _render(e["output"])}]
-    msgs.append({"role": "user", "content": _render(inp)})
-    body = {"messages": msgs, "max_tokens": int(t.get("max_tokens", 256)), "temperature": float(t.get("temperature", 0.0)),
-            "seed": 0, "cache_prompt": True}
-    if _models()[model].get("reasoning") == "effort":       # models that always reason and take an effort level
-        eff = t.get("reasoning_effort", "low")
-        body.update(reasoning_effort=eff, chat_template_kwargs={"reasoning_effort": eff})
-    else:
-        body["chat_template_kwargs"] = {"enable_thinking": bool(t.get("think", False))}
-        _think_off(model, body)
-    if t.get("schema"):
-        body["response_format"] = {"type": "json_schema", "json_schema": {"name": "out", "strict": True, "schema": t["schema"]}}
-    return body
-
-
-async def _task_run_one(name, t, inp, acc):
-    g, cs = _guard(acc), A.settings()["checks"]
-    try:
-        if cs:
-            q = _render(inp)
-            if await Chk.run(cs, q, q, "input") != q:
-                raise Gd.Blocked("a check wants to change the input, which a task cannot do")
-    except Gd.Blocked as ex:
-        return {"ok": False, "status": 400, "error": _blocked(acc, f"/v1/tasks/{name}/run", str(ex), "question")["error"]["message"]}
-    if g:
-        try:
-            inp = json.loads(Gd.clean_messages(g, [{"role": "user", "content": json.dumps(inp, ensure_ascii=False)}])[0]["content"])
-            t = {**t, "instructions": Gd.clean_messages({**g, "max_input_chars": 0}, [{"role": "user", "content": t["instructions"]}])[0]["content"]}
-        except Gd.Blocked as ex:
-            return {"ok": False, "status": 400, **_blocked(acc, f"/v1/tasks/{name}/run", str(ex), "question")["error"], "error": f"blocked by a filter (question): {ex}"}
-    want, e = _pick(acc, t.get("model"))
-    if e:
-        return {"ok": False, "error": json.loads(e.body)["error"]["message"], "status": e.status_code}
-    rid = _begin(f"/v1/tasks/{name}/run", keep=_keep_cap(acc, t.get("keep_alive")), account=acc["name"], text=inp)
-    model, err = await _acquire(rid, want)
-    if err:
-        return {"ok": False, "error": json.loads(err.body)["error"]["message"], "status": err.status_code}
-    t0 = time.time()
-    try:
-        r = await client.post(_rurl(rid) + "/v1/chat/completions", json=_task_body(t, inp, model),
-                              headers={"Authorization": f"Bearer {BKEY}"})
-    except (httpx.HTTPError, TypeError) as e:
-        _finish(rid, 503, error=repr(e))
-        return {"ok": False, "error": f"backend unavailable: {e!r}", "status": 503}
-    except BaseException:
-        _finish(rid, 499, error="client disconnected")
-        raise
-    if r.status_code != 200:
-        _finish(rid, r.status_code, error=r.text[:200])
-        return {"ok": False, "error": r.text[:500], "status": r.status_code}
-    j = r.json()
-    tm = j.get("timings") or {}
-    _said(rid, j["choices"][0]["message"].get("content"))
-    _finish(rid, 200, tm, j.get("usage"))
-    ch = j["choices"][0]
-    raw = ch["message"].get("content") or ""
-    if g or cs:
-        try:
-            raw = Gd.Filter(g["output"], g["words_output"])(raw) if g else raw
-            raw = await Chk.run(cs, raw, raw, "output")
-        except Gd.Blocked as ex:
-            return {"ok": False, "status": 400, "error": f"blocked by a filter (answer): {ex}"}
-    res = {"ok": True, "output": raw.strip(), "model": model, "finish_reason": ch.get("finish_reason"),
-           "tokens": {"cached": tm.get("cache_n"), "new": tm.get("prompt_n"), "output": tm.get("predicted_n")},
-           "seconds": {"prefill": round(tm.get("prompt_ms", 0) / 1000, 2), "decode": round(tm.get("predicted_ms", 0) / 1000, 2),
-                       "total": round(time.time() - t0, 2)}}
-    if t.get("schema"):
-        try:
-            res["output"] = json.loads(raw)
-        except ValueError:
-            res.update(ok=False, output=None, raw=raw,
-                       error="output is not valid JSON" + (" (cut off at max_tokens)" if ch.get("finish_reason") == "length" else ""))
-    return res
-
-
-async def tasks_list(request):
-    if not _authorized(request):
-        return _err(401, "invalid or missing API key", "auth")
-    out = []
-    me = request.state.acc["name"]
-    for f in sorted((TASKS / me).glob("*.json")) if (TASKS / me).exists() else []:
-        t = _get_task(me, f.stem) or {}
-        out.append({"name": f.stem, "model": t.get("model"), "description": t.get("description"),
-                    "schema": bool(t.get("schema")), "examples": len(t.get("examples") or [])})
-    return JSONResponse({"tasks": out})
-
-
-async def task_item(request):
-    """GET: the definition. PUT: create or replace (body = definition). DELETE: remove."""
-    if not _authorized(request):
-        return _err(401, "invalid or missing API key", "auth")
-    name, acc = request.path_params["name"], request.state.acc
-    me = acc["name"]
-    if not TASK_NAME.match(name) or name == "_inline":
-        return _err(400, "task names: 1-64 characters of A-Z a-z 0-9 _ . - (not _inline)", "bad_request")
-    if request.method == "GET":
-        t = _get_task(me, name)
-        return JSONResponse({"name": name, **t}) if t else _err(404, f"no task {name!r}", "not_found")
-    if request.method == "DELETE":
-        if not _task_file(me, name).exists():
-            return _err(404, f"no task {name!r}", "not_found")
-        _task_file(me, name).unlink()
-        return JSONResponse({"deleted": name})
-    t = await _json(request)
-    try:
-        t = _check_task(t, acc)
-    except ValueError as e:
-        return _err(400, str(e), "bad_request")
-    (TASKS / me).mkdir(parents=True, exist_ok=True)
-    tmp = _task_file(me, name).with_suffix(".tmp")
-    tmp.write_text(json.dumps(t, indent=1, ensure_ascii=False))
-    tmp.replace(_task_file(me, name))
-    return JSONResponse({"name": name, **t})
-
-
-async def task_run(request):
-    """Body {"input": X} -> one result; {"inputs": [X, ...]} -> {"results": [...]}, run concurrently (the model's
-    slots decode them in one batch). Each result: {"ok", "output" (parsed JSON when the task has a schema),
-    "model", "finish_reason", "tokens": {"cached", "new", "output"}, "seconds": {...}} or {"ok": false, "error"}.
-    POST /v1/tasks/_inline/run runs a task that is not stored: pass the definition as "task" in the body."""
-    if not _authorized(request):
-        return _err(401, "invalid or missing API key", "auth")
-    name, acc = request.path_params["name"], request.state.acc
-    j = await _json(request)
-    if not isinstance(j, dict) or ("input" in j) == ("inputs" in j):
-        return _err(400, 'body must be {"input": ...} or {"inputs": [...]}', "bad_request")
-    if name == "_inline":
-        try:
-            t = _check_task(j.get("task"), acc)
-        except ValueError as e:
-            return _err(400, f'"task": {e}', "bad_request")
-    else:
-        t = _get_task(acc["name"], name)
-        if t is None:
-            return _err(404, f"no task {name!r}; define it with PUT /v1/tasks/{name}", "not_found")
-    if "input" in j:
-        res = await _task_run_one(name, t, j["input"], acc)
-        return JSONResponse(res, status_code=200 if res["ok"] or "status" not in res else res["status"])
-    if not isinstance(j["inputs"], list) or not j["inputs"] or len(j["inputs"]) > 256:
-        return _err(400, '"inputs" must be a list of 1 to 256 inputs', "bad_request")
-    results = await asyncio.gather(*(_task_run_one(name, t, x, acc) for x in j["inputs"]))
-    return JSONResponse({"results": results})
 
 
 # ---------- admin ----------
@@ -1651,6 +1453,8 @@ async def admin_unload(request):
     j = await _json(request) or {}
     model = j.get("model")
     n_cut = len(_active(model=model))
+    if j.get("force", True):
+        Tk.pause_for(model, "the admin unloaded the model")
     ok, msg = await unload("requested", force=bool(j.get("force", True)), model=model)
     if not ok and "in flight" in msg:
         return _err(409, msg + "; retry later or omit force", "model_busy")
@@ -1978,7 +1782,7 @@ async def healthz(request):
                          "loaded": [m["model"] for m in s["loaded"]]})
 
 
-PAGES = {"", "login", "chat", "projects", "models", "usage", "status", "settings", "console", "bookings", "data"}
+PAGES = {"", "login", "chat", "tools", "api", "projects", "models", "usage", "status", "settings", "console", "bookings", "data"}
 
 
 async def page(request):
@@ -2013,6 +1817,7 @@ async def lifespan(app):
     W.init()
     Web.init()
     B.init()
+    Tk.init()
     A.jobs_recover()
     A.import_old_log(ROOT / "logs" / "requests.jsonl")
     for r in reversed(A.log_list(limit=200)):     # the dashboard's history survives a restart
@@ -2020,7 +1825,7 @@ async def lifespan(app):
     P.wake = asyncio.Event()
     await _refresh_backend()
     tasks = [asyncio.create_task(sampler()), asyncio.create_task(backend_poller()), asyncio.create_task(idle_watcher()),
-             asyncio.create_task(P.worker()), asyncio.create_task(R.loop())]
+             asyncio.create_task(P.worker()), asyncio.create_task(Tk.loop()), asyncio.create_task(R.loop())]
     yield
     R.shutdown()
     for t in tasks:
@@ -2039,6 +1844,7 @@ import webchats as Web                   # conversations of the page: shared, ar
 import hub as H
 import resources as R
 import bookings as B
+import tasks as Tk                       # the same question for many inputs; batches
 import datainfo as Data                  # what is stored and where, for users
 import fake
 
@@ -2050,14 +1856,12 @@ app = Starlette(
         Route("/admin/unload", admin_unload, methods=["POST"]), Route("/admin/keepalive", admin_keepalive, methods=["POST"]),
         Route("/admin/cancel", cancel, methods=["POST"]),
         Route("/v1/cancel", cancel, methods=["POST"]),
-        Route("/v1/tools", tools_list), Route("/v1/tools/{name}", tool_call, methods=["POST"]), *P.routes, *Adm.routes, *Auth.routes, *Ctx.routes, *Cmp.routes, *W.routes, *B.routes,
+        Route("/v1/tools", tools_list), *P.routes, Route("/v1/tools/{name}", tool_call, methods=["POST"]), *Adm.routes, *Auth.routes, *Ctx.routes, *Cmp.routes, *W.routes, *B.routes,
         Route("/v1/chats", chats, methods=["GET", "POST"]),
         Route("/v1/chats/{cid}", chat_item, methods=["GET", "PATCH", "DELETE"]),
         Route("/v1/chats/{cid}/{action}", abortable(chat_action), methods=["POST"]),
         *Live.routes, *Web.routes, *Data.routes, Route("/v1/models", list_models),
-        Route("/v1/tasks", tasks_list),
-        Route("/v1/tasks/{name}", task_item, methods=["GET", "PUT", "DELETE"]),
-        Route("/v1/tasks/{name}/run", abortable(task_run), methods=["POST"]),
+        *Tk.routes,
         Route("/v1/{path:path}", Live.keepable(abortable(proxy)), methods=["GET", "POST"]),
         Mount("/static", StaticFiles(directory=ROOT / "web")),
         Route("/{name}", page),
