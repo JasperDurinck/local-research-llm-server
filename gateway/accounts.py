@@ -21,7 +21,8 @@ ROOT = Path(__file__).resolve().parent.parent
 DB = ROOT / "data" / "accounts.db"
 REG_TOKEN_FILE = Path.home() / ".config/local-llm/register_token"
 NAME = re.compile(r"^[a-z0-9][a-z0-9_.-]{1,39}$")
-DEFAULT_SETTINGS = {"allowed_models": ["lfm2.5-8b-a1b"], "registration": "approve",        # new accounts: "closed", "approve" (an admin must allow each one) or "open"
+DEFAULT_SETTINGS = {"site_name": "", "site_text": "",      # what the page calls itself, e.g. the name of the group; empty = local-cpu-llm
+                    "allowed_models": ["lfm2.5-8b-a1b"], "registration": "approve",        # new accounts: "closed", "approve" (an admin must allow each one) or "open"
                     "auto_approve_domains": [], # with "approve": let in at once who signs on (SSO) with a confirmed address of these domains
                     "tiers": {"member": {}}, "default_tier": "member", "agents": {"depth": 1, "calls": 4, "tokens": 20000}, "checks": [],
                     "bookings": {"enabled": False, "auto_hours": 0, "max_hours": 24, "max_ahead_days": 60, "max_open": 5, "release_min": 15, "show_names": False},
@@ -161,6 +162,11 @@ def check_settings(j, models):
     for k, lo, hi in (("max_requests", 1, 10000), ("max_queued_jobs", 1, 100000), ("tokens_per_day", 0, 10**12), ("log_days", 1, 3650), ("max_keep_alive_min", 0, 100000)):
         if k in j and (isinstance(j[k], bool) or not isinstance(j[k], int) or not lo <= j[k] <= hi):
             raise ValueError(f"{k} must be a whole number from {lo} to {hi}")
+    for k, n in (("site_name", 60), ("site_text", 200)):
+        if k in j:
+            if not isinstance(j[k], str) or len(j[k].strip()) > n or not j[k].isprintable():
+                raise ValueError(f"{k} must be one line of at most {n} characters")
+            j[k] = j[k].strip()
     if "guard" in j:
         Gd.check(j["guard"])
     if "registration" in j and j["registration"] not in ("closed", "approve", "open"):

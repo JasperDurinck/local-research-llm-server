@@ -308,14 +308,14 @@ async def scripts(request, acc, j):
 
 @handler
 async def help_(request, acc, j):
-    """The admin guide. ?setup=1 adds the present setup, for an assistant that has no access: without account names or secrets."""
+    """The admin guide. ?setup=1 adds the present setup, for an assistant that has no access: without names or secrets."""
     t = (C.ROOT / "ADMIN_API.md").read_text()
     if request.query_params.get("setup") == "1":
         d = M.export()[0]
         d["accounts"], d["sso"] = [], {k: v for k, v in d["sso"].items() if k in ("enabled", "create_accounts")}
         d["tools"] = [{"name": x["name"], "description": x["description"]} for x in d["tools"]]
         d["profiles"] = [{"name": x["name"]} for x in d["profiles"]]
-        d["access"] = {k: v for k, v in d["access"].items() if k not in ("tool_hosts", "guard", "checks", "auto_approve_domains")}
+        d["access"] = {k: v for k, v in d["access"].items() if k not in ("site_name", "site_text", "tool_hosts", "guard", "checks", "auto_approve_domains")}
         keys = "\n".join(f"- `{k}` ({s[1]}): {s[2]}. Now: {C.config().get(k, '') or 'empty'}. Applies: {'at the next load' if s[3] == 'load' else 'at once'}" for k, s in C.SETTINGS.items())
         t += f"\n## Machine settings\n\nThis machine has {C.CPUS} cores and {C.ram_gb():.0f} GB of memory.\n\n{keys}\n\n## Present setup\n\n```toml\n{M.dumps(d)}```\n"
     return PlainTextResponse(t, media_type="text/markdown; charset=utf-8")

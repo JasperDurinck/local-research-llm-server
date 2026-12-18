@@ -1,5 +1,6 @@
 // Shared by every page: theme, API calls, the sidebar and small helpers. The session is an HttpOnly cookie, so no
 // script ever holds a key. Text from the server is only put on the page as text (h), never as HTML.
+const SITE=document.documentElement.dataset.site||'local-cpu-llm',ABOUT=document.documentElement.dataset.about; // set by an admin: Settings, Name
 const $=id=>document.getElementById(id);
 const theme=localStorage.getItem('llm_theme'); if(theme)document.documentElement.dataset.theme=theme;
 function h(tag,props,...kids){const e=document.createElement(tag);
@@ -50,7 +51,7 @@ const LLM={me:null,
   const me=LLM.me=await r.json(),admin=me.role==='admin';
   const nav=[['/','Home'],['/chat','Chat'],['/projects','Projects'],...(me.bookings&&me.bookings!=='no'?[['/bookings','Bookings']]:[]),['/models','Models'],['/usage','Usage'],...(admin?[['/status','Status']]:[]),['/settings','Settings']];
   const menu=h('div',{class:'menu',hidden:true,id:'whomenu'},h('a',{href:'/settings#account'},'Account and API keys'),h('a',{href:'/v1/help',target:'_blank'},'API guide'),admin&&h('button',{onclick:()=>LLM.view(true)},'View as a normal user'),h('button',{onclick:LLM.signOut},'Sign out'));
-  const side=h('aside',{id:'side'},h('a',{class:'brand',href:'/'},mascot(24),'local-cpu-llm'),nav.map(([u,t])=>h('a',{class:'nav'+(u===active?' on':''),href:u},t)),h('div',{id:'extra'}),
+  const side=h('aside',{id:'side'},h('a',{class:'brand',href:'/'},mascot(24),h('span',null,SITE)),nav.map(([u,t])=>h('a',{class:'nav'+(u===active?' on':''),href:u},t)),h('div',{id:'extra'}),
    h('div',{id:'who'},menu,h('button',{class:'plain',onclick:e=>{e.stopPropagation();menu.hidden=!menu.hidden;menu.style.bottom='44px'}},me.name+(admin?' · admin':''))));
   document.addEventListener('click',()=>{menu.hidden=true});
   const main=$('main');if(me.viewing_as_user)main.prepend(h('div',{id:'viewbar'},h('span',null,'You see what a normal user sees, with your own chats and projects.'),h('button',{class:'small',onclick:()=>LLM.view(false)},'Back to admin')));const shell=h('div',{class:'shell'});document.body.prepend(h('button',{id:'burger','aria-label':'Menu',onclick:e=>{e.stopPropagation();side.classList.toggle('open')}},'☰'),shell);shell.append(side,main);main.onclick=()=>side.classList.remove('open');

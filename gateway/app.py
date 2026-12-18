@@ -16,7 +16,7 @@
 
 Dependencies: starlette, uvicorn, httpx. No psutil: /proc is enough on Linux.
 """
-import asyncio, collections, contextlib, functools, json, math, os, re, secrets, shutil, time, tomllib
+import asyncio, collections, contextlib, functools, html, json, math, os, re, secrets, shutil, time, tomllib
 from pathlib import Path
 
 import httpx
@@ -1965,7 +1965,9 @@ async def page(request):
         return RedirectResponse("/status")
     if name not in PAGES:
         return Response("not found", status_code=404)
-    return FileResponse(ROOT / "web" / f"{name or 'home'}.html", headers={
+    s, text = A.settings(), (ROOT / "web" / f"{name or 'home'}.html").read_text()
+    text = text.replace("{{site}}", html.escape(s["site_name"] or "local-cpu-llm")).replace("{{about}}", html.escape(s["site_text"]))
+    return Response(text, media_type="text/html", headers={
         "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
         # only our own script files run, nothing is loaded from or sent to other sites, and no site can frame the page
         "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
