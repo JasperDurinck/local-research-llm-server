@@ -28,6 +28,8 @@ from starlette.staticfiles import StaticFiles
 import config as C                       # settings, model catalogue, .env
 import accounts as A                     # accounts, chats, settings (SQLite)
 import guard as Gd                       # filters for questions and answers
+import checks as Chk                     # connection point for own classifiers
+import policy as Pol                     # tiers and limits
 import scheduler as S                    # who may use the model next
 import tools as T                        # built-in tools (calculator, finance, web APIs, ...)
 
@@ -481,6 +483,11 @@ def _said(rid, text):
         inflight[rid]["response"] += text
 
 
+def _tier_order(account):
+    acc = A.account(account) if account else None
+    return Pol.ORDER[Pol.of(acc)["priority"]] if acc else 0
+
+
 def _priority(request, j=None):
     """0 for the web chat, 2 for "priority": "low", else 1."""
     if isinstance(j, dict) and j.pop("priority", None) == "low":
@@ -555,8 +562,7 @@ def _account(request):
 
 def token_cap(acc):
     """Tokens this account may use per day; 0 = no limit."""
-    lim = acc.get("limits") or {}
-    return lim["tokens_per_day"] if "tokens_per_day" in lim else 0 if _admin(acc) else A.settings()["tokens_per_day"]
+    return Pol.of(acc)["tokens_per_day"]
 
 
 def _over_limit(acc):
@@ -569,7 +575,7 @@ def _over_limit(acc):
 def _authorized(request):
     acc = _account(request)
     if acc and acc["role"] == "admin" and request.headers.get("x-llm-view") == "user":
-        acc = {**acc, "role": "user", "viewing": True}      # an admin looking at what normal users get; can only take rights away
+        acc = {**acc, "role": "user", "viewing": True, "tier": None, "limits": {}}      # an admin looking at what normal users get; can only take rights away
     request.state.acc = acc
     return acc
 
@@ -590,7 +596,7 @@ def _allowed(acc):
     """Models this account may use, in the admin's order. Admins: every model on disk."""
     if _admin(acc):
         return list(_models())
-    names = (acc.get("limits") or {}).get("models") or A.settings()["allowed_models"]
+    names = Pol.of(acc)["models"]
     return [m for m in names if m in _models()] + [FAKE]
 
 
@@ -614,7 +620,7 @@ def _keep_cap(acc, minutes):
     """Non-admins may hold a model for at most max_keep_alive_min minutes (no "until changed")."""
     if minutes is None or _admin(acc):
         return minutes
-    cap = float(A.settings().get("max_keep_alive_min", 60))
+    cap = float(Pol.of(acc)["max_keep_alive_min"])
     return cap if minutes < 0 else min(float(minutes), cap)
 
 
@@ -637,7 +643,8 @@ async def _acquire(rid, want):
         raise
     inflight[rid]["model"] = model
     try:
-        wait = inflight[rid]["wait"] = asyncio.ensure_future(sched.acquire(model, inflight[rid].get("account"), inflight[rid].get("priority", 1)))
+        wait = inflight[rid]["wait"] = asyncio.ensure_future(sched.acquire(model, inflight[rid].get("account"),
+                                                                        inflight[rid].get("priority", 1) + _tier_order(inflight[rid].get("account"))))
         try:
             await asyncio.wait({wait})
         except BaseException:                  # the client went away: leave the queue, or give the slot back
@@ -704,7 +711,7 @@ def abortable(handler):
         acc = _authorized(request)
         if acc and not _admin(acc) and request.method == "POST":
             n = sum(v == acc["name"] for v in busy.values())
-            cap = (acc.get("limits") or {}).get("max_requests") or A.settings()["max_requests"]
+            cap = Pol.of(acc)["max_requests"]
             if n >= cap:
                 return _err(429, f"this account already has {n} requests running or waiting (limit {cap}); "
                                  "wait for one, or queue work with POST /v1/jobs", "rate_limit")
@@ -733,7 +740,13 @@ agents = {}                              # key -> {"client_id", "account", "canc
 
 def _tool_names(spec, messages, acc):
     texts = [m["content"] for m in messages if m.get("role") == "user" and isinstance(m.get("content"), str)]
-    return T.select(spec, texts, P.custom_tools(acc))
+    p = Pol.of(acc)
+    auto = spec is True or spec == "auto"
+    names = T.select(spec, texts, {**P.custom_tools(acc), **P.agent_tool(acc)})
+    no = [n for n in names if not Pol.may_use(p, n)]
+    if no and not auto and spec != "all" and not (isinstance(spec, str) and spec in T.SETS):
+        raise ValueError(f"not allowed for this account: {', '.join(no)}")
+    return [n for n in names if n not in no]
 
 
 def _tool_body(body, names, extra):
@@ -762,11 +775,13 @@ def _blocked(acc, path, why, where):
     return {"error": {"message": f"blocked by a filter ({where}): {why}", "type": "content_filter", "code": 400}}
 
 
-async def _agent(acc, path, body, names, want, keep, client_id=None, priority=1):
+async def _agent(acc, path, body, names, want, keep, client_id=None, priority=1, chain=None):
     """Yields chat.completion.chunk dicts. Text streams as usual. After each round of tool calls there is one extra
     chunk with empty "choices" and "tool_messages" (the messages to keep in the history) and "tool_runs" (for display);
     whatever text came before it belongs to those messages, not to the answer. Failures yield {"error": ...}."""
-    extra = P.custom_tools(acc)
+    chain = chain or P.Chain(acc)             # agents calling agents: shared depth and budget
+    extra = {**P.custom_tools(acc), **P.agent_tool(acc, chain)}
+    names = [n for n in names if n != "ask_agent" or n in extra]
     body = dict(body)
     g, out = _guard(acc, body.pop("guard", None)), None
     if g:
@@ -778,6 +793,14 @@ async def _agent(acc, path, body, names, want, keep, client_id=None, priority=1)
         out = Gd.Filter(g["output"], g["words_output"]) or None
         redact = Gd.Filter({t: "redact" for t in g["input"]})
         private = Gd.Filter({t: "block" for t in {**g["input"], **g["output"]}})
+    checks, pending = A.settings()["checks"], None
+    if checks and (last := body["messages"][-1]).get("role") == "user" and isinstance(last.get("content"), str):
+        try:
+            new = await Chk.run(checks, last["content"], last["content"], "input")
+            body["messages"] = body["messages"][:-1] + [{**last, "content": new}]
+        except Gd.Blocked as e:
+            yield _blocked(acc, path, str(e), "question")
+            return
     body = _tool_body(body, names, extra)
     plain, last, had = body["messages"], body["messages"][-1], {}       # had: results of this request by call
     if names and last.get("role") == "user" and isinstance(last.get("content"), str) and (must := T.must_calculate(last["content"], names)):
@@ -800,6 +823,7 @@ async def _agent(acc, path, body, names, want, keep, client_id=None, priority=1)
             _think_off(model, body) if step == 0 else None
             text, think, calls, finish, timings, usage, ttft = "", "", {}, None, None, None, None
             live = {"content": Gd.Stream(out), "reasoning_content": Gd.Stream(out)} if out else None
+            ans = Chk.Answer(checks) if any(c.get("output", True) for c in checks) else None
             status, error, resp = 200, None, None
             try:
                 resp = await client.send(client.build_request("POST", _url(model) + "/v1/chat/completions", json=body,
@@ -832,6 +856,10 @@ async def _agent(acc, path, body, names, want, keep, client_id=None, priority=1)
                             for k, st in live.items():
                                 if d.get(k):
                                     d[k] = st.feed(d[k])
+                        if ans:
+                            d.pop("reasoning_content", None)               # unchecked thinking is not shown
+                            if d.get("content"):
+                                d["content"] = await ans.feed(d["content"])
                         text += d.get("content") or ""
                         _said(rid, d.get("content"))
                         think += d.get("reasoning_content") or ""
@@ -847,12 +875,14 @@ async def _agent(acc, path, body, names, want, keep, client_id=None, priority=1)
                             yield j
                     if j.get("prompt_progress") and not (text or think or calls):      # only sent if the client set return_progress
                         yield {"object": "chat.completion.chunk", "choices": [], "prompt_progress": j["prompt_progress"]}
-                if live:                       # what was held back
-                    d = {k: t for k, st in live.items() if (t := st.end())}
+                if live or ans:                # what was held back
+                    d = {k: t for k, st in (live or {}).items() if (t := st.end())}
+                    if ans:
+                        d = {k: t for k, t in (("content", await ans.feed(d.get("content", ""), True)),) if t}
                     text, think = text + d.get("content", ""), think + d.get("reasoning_content", "")
                     _said(rid, d.get("content"))
                     for c in calls.values() if not names else ():
-                        c["arguments"] = out(c["arguments"])
+                        c["arguments"] = out(c["arguments"]) if out else c["arguments"]
                     if d:
                         yield {"object": "chat.completion.chunk", "choices": [{"index": 0, "delta": d, "finish_reason": None}]}
             except Gd.Blocked as e:            # closing the stream below also stops the model
@@ -871,6 +901,7 @@ async def _agent(acc, path, body, names, want, keep, client_id=None, priority=1)
                 _finish(rid, status, timings, usage, ttft, error)
             for k in total:
                 total[k] += (timings or {}).get(k) or 0
+            chain.spend((timings or {}).get("prompt_n", 0) + (timings or {}).get("predicted_n", 0))
             cached = (timings or {}).get("cache_n") if cached is None else cached
             if me["cancelled"]:
                 finish = "cancelled"
@@ -888,6 +919,8 @@ async def _agent(acc, path, body, names, want, keep, client_id=None, priority=1)
                         return {"error": f"no tool {c['name']!r}"}
                     if g and ((T.TOOLS.get(c["name"]) or extra.get(c["name"]) or {}).get("host")) and (bad := private.found(c["arguments"])):
                         return {"error": f"not sent: a filter keeps {', '.join(bad)} on this machine"}
+                    if c["name"] == "ask_agent":
+                        return await P.ask_agent(acc, c["arguments"], chain, client_id, priority)
                     return await T.run(c["name"], c["arguments"], extra)
                 results = await asyncio.gather(*(one(c) for c in calls))
                 had.update({(c["name"], c["arguments"]): r for c, r in zip(calls, results) if not (isinstance(r, dict) and "result_again" in r)})
@@ -986,9 +1019,10 @@ async def tools_list(request):
     if not _authorized(request):
         return _err(401, "invalid or missing API key", "auth")
     q = request.query_params.get("q")
-    extra = P.custom_tools(request.state.acc)
-    cat = {**T.TOOLS, **extra}
-    names = [n for n, _ in T.search(q, extra=extra)] if q else list(cat)
+    acc = request.state.acc
+    extra, p = {**P.custom_tools(acc), **P.agent_tool(acc)}, Pol.of(acc)
+    cat = {n: t for n, t in {**T.TOOLS, **extra}.items() if Pol.may_use(p, n)}
+    names = [n for n, _ in T.search(q, extra=extra) if n in cat] if q else list(cat)
     return JSONResponse({"sets": {s: [n for n, t in cat.items() if t["set"] == s] for s in sorted({t["set"] for t in cat.values()})},
                          "always": T.ALWAYS, "tools": [
         {"name": n, "set": cat[n]["set"], "custom": n in extra, "only_by_name": bool(cat[n].get("manual")), "sends_arguments_to": cat[n]["host"],
@@ -1002,6 +1036,8 @@ async def tool_call(request):
         return _err(401, "invalid or missing API key", "auth")
     name = request.path_params["name"]
     extra = P.custom_tools(request.state.acc)
+    if not Pol.may_use(Pol.of(request.state.acc), name):
+        return _err(403, f"{name} is not allowed for this account", "forbidden")
     if name not in T.TOOLS and name not in extra:
         return _err(404, f"no tool {name!r}; see GET /v1/tools", "not_found")
     r = await T.run(name, await _json(request), extra)
@@ -1057,9 +1093,9 @@ async def proxy(request):
             return _err(400, str(ex), "bad_request")
         body = json.dumps(j).encode()
     guarded = _guard(acc, j.get("guard") if isinstance(j, dict) else None)
-    if guarded and path != "/v1/chat/completions":    # no way around the filters
+    if (guarded or A.settings()["checks"]) and path != "/v1/chat/completions":    # no way around the filters
         return _err(403, "filters are active for this account; only /v1/chat/completions, tasks, chats and jobs can be used", "content_filter")
-    if (use_tools or guarded) and path == "/v1/chat/completions":
+    if (use_tools or guarded or A.settings()["checks"]) and path == "/v1/chat/completions":
         return await _agent_response(request, acc, path, j, use_tools, want, keep, stream, prio)
     rid = _begin(path, stream, keep, acc["name"], prio, body.decode("utf8", "replace"))
     cid = request.headers.get("x-client-id")          # lets POST /admin/cancel stop this request (see cancel())
@@ -1266,7 +1302,14 @@ def _task_body(t, inp, model):
 
 
 async def _task_run_one(name, t, inp, acc):
-    g = _guard(acc)
+    g, cs = _guard(acc), A.settings()["checks"]
+    try:
+        if cs:
+            q = _render(inp)
+            if await Chk.run(cs, q, q, "input") != q:
+                raise Gd.Blocked("a check wants to change the input, which a task cannot do")
+    except Gd.Blocked as ex:
+        return {"ok": False, "status": 400, "error": _blocked(acc, f"/v1/tasks/{name}/run", str(ex), "question")["error"]["message"]}
     if g:
         try:
             inp = json.loads(Gd.clean_messages(g, [{"role": "user", "content": json.dumps(inp, ensure_ascii=False)}])[0]["content"])
@@ -1299,9 +1342,10 @@ async def _task_run_one(name, t, inp, acc):
     _finish(rid, 200, tm, j.get("usage"))
     ch = j["choices"][0]
     raw = ch["message"].get("content") or ""
-    if g:
+    if g or cs:
         try:
-            raw = Gd.Filter(g["output"], g["words_output"])(raw)
+            raw = Gd.Filter(g["output"], g["words_output"])(raw) if g else raw
+            raw = await Chk.run(cs, raw, raw, "output")
         except Gd.Blocked as ex:
             return {"ok": False, "status": 400, "error": f"blocked by a filter (answer): {ex}"}
     res = {"ok": True, "output": raw.strip(), "model": model, "finish_reason": ch.get("finish_reason"),
@@ -1534,7 +1578,7 @@ async def _chat_complete(acc, path, chat, messages, opts, client_id=None, contin
     want, e = _pick(acc, opts.get("model") or chat.get("model"))
     if e:
         return None, e
-    if opts.get("use_tools") or _guard(acc, opts.get("guard")):
+    if opts.get("use_tools") or _guard(acc, opts.get("guard")) or A.settings()["checks"]:
         try:
             Gd.check(opts.get("guard") or {})
             names = _tool_names(opts.get("use_tools"), messages, acc)

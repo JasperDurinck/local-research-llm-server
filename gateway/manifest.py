@@ -35,8 +35,8 @@ def export():
     d = {"version": 1, "config": over["config"], "access": s, "sso": sso,
          "models": [{"name": n, **{k: m[k] for k in ENTRY if k in m}} for n, m in cat.items()
                     if (C.ROOT / "models" / m["file"]).exists() or n in over["models"]],
-         "accounts": [{k: v for k, v in (("name", a["name"]), ("role", a["role"]), ("email", a["email"]), ("note", a["note"]), ("limits", a["limits"])) if v}
-                      for a in A.list_accounts()],
+         "accounts": [{k: v for k, v in (("name", a["name"]), ("role", a["role"]), ("email", a["email"]), ("note", a["note"]), ("tier", a["tier"]), ("limits", a["limits"])) if v and not a["pending"]}
+                      for a in A.list_accounts() if not a["pending"]],
          "tools": tools, "profiles": [{"name": n, **p} for n, p in A.items("admin", "profile").items()]}
     return d, warn
 
@@ -116,12 +116,14 @@ def apply(d, dry=False, exact=False):
     todo.append(lambda: A.set_settings(st))
     have = {a["name"]: a for a in A.list_accounts()}
     for a in d.get("accounts", []):
-        n, f = a.get("name", ""), {k: v for k, v in a.items() if k in ("role", "limits", "note")}
-        if set(a) - {"name", "role", "email", "note", "limits"}:
+        n, f = a.get("name", ""), {k: v for k, v in a.items() if k in ("role", "limits", "note", "tier")}
+        if set(a) - {"name", "role", "email", "note", "limits", "tier"}:
             raise ValueError(f"accounts: {n}: unknown field(s); passwords and keys never go in a manifest")
         if a.get("role", "user") not in ("user", "admin") or not A.NAME.match(n) or n == "admin":
             raise ValueError(f"accounts: bad name or role: {n!r}")
         A.check_limits(a.get("limits"))
+        if a.get("tier") and a["tier"] not in st.get("tiers", old["tiers"]):
+            raise ValueError(f"accounts: {n}: unknown tier {a['tier']!r}")
         if n not in have:
             changes.append(f"add account {n} ({a.get('role', 'user')}); give it a password or key on the Accounts page")
             todo.append(lambda a=a, n=n, f=f: (A.create(n, a.get("role", "user"), a.get("note"), email=a.get("email"), with_key=False), A.update(n, **f)))

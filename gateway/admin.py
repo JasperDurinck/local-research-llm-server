@@ -38,13 +38,22 @@ def handler(fn=None, *, admin=True):
 # ---------- about me ----------
 @handler(admin=False)
 async def me(request, acc, j):
-    s, lim = A.settings(), acc.get("limits") or {}
+    s, pol = A.settings(), G.Pol.of(acc)
     a = A.get(acc["name"]) or {}
-    cap = G.token_cap(acc)
     return {"name": acc["name"], "role": acc["role"], "email": a.get("email"), "models": G._allowed(acc), "built_in_admin": acc["name"] == "admin", "viewing_as_user": bool(acc.get("viewing")),
             "has_password": A.has_password(acc["name"]), "prompts_are_logged": s["log_content"],
-            "limits": {"max_requests": None if G._admin(acc) else lim.get("max_requests") or s["max_requests"], "tokens_per_day": cap or None,
-                       "tokens_today": A.tokens_today(acc["name"]), "max_keep_alive_min": None if G._admin(acc) else s["max_keep_alive_min"]}}
+            "tier": pol["tier"] if len(s["tiers"]) > 1 else None, "may": {"tools": pol["tools"], "own_tools": pol["own_tools"], "jobs": pol["max_queued_jobs"] > 0, "agents": pol["agents"], "priority": pol["priority"]},
+            "limits": {"max_requests": pol["max_requests"] or None, "tokens_per_day": pol["tokens_per_day"] or None, "own_tokens_per_day": a.get("self_limit") or 0,
+                       "tokens_today": A.tokens_today(acc["name"]), "max_keep_alive_min": pol["max_keep_alive_min"]}}
+
+
+@handler(admin=False)
+async def my_limit(request, acc, j):
+    """PUT {"tokens_per_day": n}: a limit for myself; it can only be stricter than what the admin allows. 0 removes it."""
+    if acc["name"] == "admin":
+        raise ValueError("the built-in admin has no limits")
+    A.update(acc["name"], self_limit=j.get("tokens_per_day"))
+    return {"own_tokens_per_day": A.get(acc["name"])["self_limit"] or 0}
 
 
 @handler(admin=False)
@@ -94,7 +103,9 @@ async def accounts(request, acc, j):
     if request.method == "GET":
         use = {u["key"]: u for u in A.usage("account", 30)}
         return {"accounts": [{**a, "usage_30d": use.get(a["name"])} for a in A.list_accounts()], "settings": A.public_settings(), "master_usage_30d": use.get("admin")}
-    key = A.create(str(j.get("name", "")), j.get("role", "user"), j.get("note"), password=j.get("password"), email=j.get("email"))
+    if j.get("tier") is not None and j["tier"] not in A.settings()["tiers"]:
+        raise ValueError("unknown tier")
+    key = A.create(str(j.get("name", "")), j.get("role", "user"), j.get("note"), password=j.get("password"), email=j.get("email"), tier=j.get("tier"))
     return {**A.get(j["name"]), "key": key}
 
 
@@ -119,6 +130,21 @@ async def account(request, acc, j):
     if j.get("disabled"):
         A.sessions_delete(name)
     return r
+
+
+@handler
+async def invites(request, acc, j):
+    """GET. POST {"tier"?, "uses"?: 1, "days"?: 7, "note"?}: a code that lets people in without approval, shown once. DELETE /{id}."""
+    if request.method == "GET":
+        return {"invites": A.invite_list()}
+    if request.method == "DELETE":
+        return {"deleted": A.invite_delete(request.path_params["id"])}
+    tier, uses, days = j.get("tier") or A.settings()["default_tier"], j.get("uses", 1), j.get("days", 7)
+    if tier not in A.settings()["tiers"]:
+        raise ValueError("unknown tier")
+    if any(isinstance(x, bool) or not isinstance(x, int) or not 1 <= x <= hi for x, hi in ((uses, 1000), (days, 365))):
+        raise ValueError("uses must be 1 to 1000 and days 1 to 365")
+    return {"code": A.invite_create(tier, uses, days, str(j.get("note") or "")[:200], acc["name"]), "tier": tier, "uses": uses, "days": days}
 
 
 @handler
@@ -277,7 +303,7 @@ async def help_(request, acc, j):
         d["accounts"], d["sso"] = [], {k: v for k, v in d["sso"].items() if k in ("enabled", "create_accounts")}
         d["tools"] = [{"name": x["name"], "description": x["description"]} for x in d["tools"]]
         d["profiles"] = [{"name": x["name"]} for x in d["profiles"]]
-        d["access"] = {k: v for k, v in d["access"].items() if k not in ("tool_hosts", "guard")}
+        d["access"] = {k: v for k, v in d["access"].items() if k not in ("tool_hosts", "guard", "checks", "auto_approve_domains")}
         keys = "\n".join(f"- `{k}` ({s[1]}): {s[2]}. Now: {C.config().get(k, '') or 'empty'}. Applies: {'at the next load' if s[3] == 'load' else 'at once'}" for k, s in C.SETTINGS.items())
         t += f"\n## Machine settings\n\nThis machine has {C.CPUS} cores and {C.ram_gb():.0f} GB of memory.\n\n{keys}\n\n## Present setup\n\n```toml\n{M.dumps(d)}```\n"
     return PlainTextResponse(t, media_type="text/markdown; charset=utf-8")
@@ -287,7 +313,8 @@ routes = [
     Route("/admin/configs", configs, methods=["GET", "POST"]), Route("/admin/configs/{name}", config, methods=["GET", "DELETE"]),
     Route("/admin/configs/{name}/restore", config, methods=["POST"]), Route("/admin/scripts", scripts),
     Route("/admin/scripts/{name}", scripts, methods=["PUT", "DELETE"]), Route("/admin/help", help_),
-    Route("/v1/me", me), Route("/v1/me/rotate", me_rotate, methods=["POST"]), Route("/v1/usage", my_usage), Route("/v1/queue", queue),
+    Route("/admin/invites", invites, methods=["GET", "POST"]), Route("/admin/invites/{id}", invites, methods=["DELETE"]),
+    Route("/v1/me/limit", my_limit, methods=["PUT"]), Route("/v1/me", me), Route("/v1/me/rotate", me_rotate, methods=["POST"]), Route("/v1/usage", my_usage), Route("/v1/queue", queue),
     Route("/v1/requests", my_requests), Route("/v1/requests/{rid:int}", my_request),
     Route("/admin/accounts", accounts, methods=["GET", "POST"]), Route("/admin/accounts/{name}", account, methods=["PATCH", "DELETE"]),
     Route("/admin/accounts/{name}/rotate", account, methods=["POST"]), Route("/admin/settings", settings, methods=["GET", "PUT"]),

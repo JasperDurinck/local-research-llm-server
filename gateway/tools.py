@@ -496,7 +496,7 @@ def render(result):
 
 
 # ---------- HTTP tools: an application's own API as tools ----------
-HTTP_FIELDS = {"description", "parameters", "required", "url", "method", "headers", "set", "keywords", "timeout", "shared"}
+HTTP_FIELDS = {"tiers", "description", "parameters", "required", "url", "method", "headers", "set", "keywords", "timeout", "shared"}
 HTTP_NAME = re.compile(r"^[a-z][a-z0-9_]{1,39}$")
 TYPES = {"string", "number", "integer", "boolean", "array"}
 
@@ -508,7 +508,7 @@ def host_of(url):
 
 def check_http_tool(name, d, hosts):
     """Validate a definition; raises ValueError. hosts: allowed "host:port" list, None = any (admin)."""
-    if not HTTP_NAME.match(name) or name in TOOLS or name in SETS or name in ("all", "auto"):
+    if not HTTP_NAME.match(name) or name in TOOLS or name in SETS or name in ("all", "auto", "ask_agent", "agents"):
         raise ValueError("tool names: 2-40 characters a-z 0-9 _, starting with a letter, not the name of a built-in tool or set")
     if not isinstance(d, dict) or set(d) - HTTP_FIELDS:
         raise ValueError(f"a tool is a JSON object with {sorted(HTTP_FIELDS)}")

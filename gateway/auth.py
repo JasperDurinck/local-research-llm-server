@@ -51,7 +51,10 @@ async def login(request):
     recent = [t for t in failures.get(name, []) if t > time.time() - 300]
     if len(recent) >= 5:
         return G._err(429, "too many failed attempts; wait 5 minutes", "rate_limit")
-    if not await asyncio.to_thread(A.password_ok, name, pw):
+    good = await asyncio.to_thread(A.password_ok, name, pw)
+    if good and A.is_pending(name):
+        return G._err(403, "your account is waiting for an admin to approve it", "pending")
+    if not good:
         failures[name] = recent + [time.time()]
         if len(failures) > 10000:
             failures.clear()
@@ -74,15 +77,24 @@ async def register(request):
     j = await G._json(request)
     j = j if isinstance(j, dict) else {}
     tok = str(j.get("token", ""))
-    admin = G.is_master(tok)
-    if not admin and not A.settings()["registration_open"]:
-        return G._err(403, "registration is closed; ask the admin for an account", "forbidden")
-    if not admin and not secrets.compare_digest(tok.encode(), A.registration_token().encode()):
+    admin, s = G.is_master(tok), A.settings()
+    tier = None if admin else A.invite_tier(tok)
+    if tier is not None and tier not in s["tiers"]:
+        tier = s["default_tier"]
+    if not admin and tier is None and s["registration"] == "closed":
+        return G._err(403, "registration is closed; ask the admin for an invite", "forbidden")
+    if not admin and tier is None and not secrets.compare_digest(tok.encode(), A.registration_token().encode()):
         return G._err(403, "wrong registration token (see ~/.config/local-llm/register_token on the server, or ask the admin)", "forbidden")
     try:
-        key = A.create(str(j.get("name", "")), "admin" if admin else "user", j.get("note"), password=j.get("password"), email=j.get("email"))
+        key = A.create(str(j.get("name", "")), "admin" if admin else "user", j.get("note"), password=j.get("password"), email=j.get("email"), tier=tier,
+                       pending=not admin and tier is None and s["registration"] == "approve")
     except ValueError as e:
         return G._err(409 if "exists" in str(e) else 400, str(e), "bad_request")
+    if tier is not None:
+        A.invite_use(tok)
+    if A.is_pending(j["name"]):
+        return JSONResponse({"name": j["name"], "role": "user", "key": key, "pending": True,
+                             "note": "store the key now: it is shown only once. It works as soon as an admin has approved the account"}, status_code=202)
     acc = A.account(j["name"])
     return JSONResponse({"name": j["name"], "role": acc["role"], "key": key, "models": G._allowed(acc),
                          "note": "store the key now: it is shown only once"})
@@ -192,10 +204,14 @@ async def sso_callback(request):
         for i in range(1, 1000):
             name = base if i == 1 else f"{base}-{i}"
             try:
-                A.create(name, "user", "single sign-on", email=email or None, sso_sub=sub, with_key=False)
+                A.create(name, "user", "single sign-on", email=email or None, sso_sub=sub, with_key=False,
+                         pending=A.settings()["registration"] != "open" and not (
+                             u.get("email_verified") is True and email.rpartition("@")[2] in A.settings()["auto_approve_domains"]))
                 break
             except ValueError:
                 continue
+    if A.is_pending(name):
+        return _sso_fail("your account is waiting for an admin to approve it")
     if A.account(name) is None:
         return _sso_fail("this account is disabled")
     r = session_response(request, name, redirect="/")
@@ -206,7 +222,7 @@ async def sso_callback(request):
 async def options(request):
     """What the sign-in page may offer. Public."""
     s = A.settings()
-    return JSONResponse({"registration": bool(s["registration_open"]), "sso": s["sso"].get("label") or "single sign-on" if s["sso"].get("enabled") else None,
+    return JSONResponse({"registration": s["registration"] != "closed" or bool(A.invite_list()), "approval": s["registration"] == "approve", "sso": s["sso"].get("label") or "single sign-on" if s["sso"].get("enabled") else None,
                          "has_admin": A.has_admin()})
 
 

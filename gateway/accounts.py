@@ -21,7 +21,10 @@ ROOT = Path(__file__).resolve().parent.parent
 DB = ROOT / "data" / "accounts.db"
 REG_TOKEN_FILE = Path.home() / ".config/local-llm/register_token"
 NAME = re.compile(r"^[a-z0-9][a-z0-9_.-]{1,39}$")
-DEFAULT_SETTINGS = {"allowed_models": ["lfm2.5-8b-a1b"], "registration_open": True, "max_keep_alive_min": 60,
+DEFAULT_SETTINGS = {"allowed_models": ["lfm2.5-8b-a1b"], "registration": "approve",        # new accounts: "closed", "approve" (an admin must allow each one) or "open"
+                    "auto_approve_domains": [], # with "approve": let in at once who signs on (SSO) with a confirmed address of these domains
+                    "tiers": {"member": {}}, "default_tier": "member", "agents": {"depth": 1, "calls": 4, "tokens": 20000}, "checks": [],
+                    "max_keep_alive_min": 60,
                     "tool_hosts": [],           # "host:port" that accounts' own HTTP tools may call
                     "max_requests": 4, "max_queued_jobs": 200, "tokens_per_day": 0,      # per non-admin account; 0 = no limit
                     "log_days": 90, "log_content": False,      # request log: keep this long; also store prompts and answers?
@@ -56,6 +59,8 @@ def db():
             CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status, created);
             CREATE TABLE IF NOT EXISTS keys(hash TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL, account TEXT NOT NULL, label TEXT,
                 created REAL NOT NULL, last_used REAL);
+            CREATE TABLE IF NOT EXISTS invites(hash TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL, tier TEXT NOT NULL, note TEXT, uses_left INTEGER NOT NULL,
+                by TEXT, created REAL NOT NULL, expires REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY, account TEXT NOT NULL, created REAL NOT NULL, expires REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS requests(id INTEGER PRIMARY KEY AUTOINCREMENT, t REAL NOT NULL, day TEXT NOT NULL, account TEXT,
                 model TEXT, path TEXT, stream INTEGER, status INTEGER, prompt_tokens INTEGER, cached_tokens INTEGER, output_tokens INTEGER,
@@ -67,7 +72,7 @@ def db():
         """)
         os.chmod(DB.parent, 0o700)                  # also covers the -wal / -shm files
         have = {r["name"] for r in _db.execute("PRAGMA table_info(accounts)")}
-        for col in ("pw_hash TEXT", "email TEXT", "sso_sub TEXT", "limits TEXT"):
+        for col in ("pw_hash TEXT", "email TEXT", "sso_sub TEXT", "limits TEXT", "tier TEXT", "pending INTEGER NOT NULL DEFAULT 0", "self_limit INTEGER"):
             if col.split()[0] not in have:
                 _db.execute(f"ALTER TABLE accounts ADD COLUMN {col}")
         _db.execute("CREATE UNIQUE INDEX IF NOT EXISTS accounts_sso ON accounts(sso_sub)")
@@ -99,6 +104,10 @@ def settings():
     out = dict(DEFAULT_SETTINGS)
     for r in db().execute("SELECT k, v FROM settings"):
         out[r["k"]] = json.loads(r["v"])
+    if "registration_open" in out:                  # its form in earlier versions
+        out.setdefault("registration", "approve")
+        if not out.pop("registration_open"):
+            out["registration"] = "closed"
     return out
 
 
@@ -135,6 +144,10 @@ def public_settings():
 
 def check_settings(j, models):
     """Validate access settings; raises ValueError. models: the known names."""
+    if isinstance(j, dict) and "registration_open" in j:       # manifests of earlier versions
+        j = dict(j)
+        if not j.pop("registration_open"):
+            j["registration"] = "closed"
     if not isinstance(j, dict) or set(j) - set(DEFAULT_SETTINGS):
         raise ValueError(f"settings: {', '.join(DEFAULT_SETTINGS)}")
     j = dict(j)
@@ -149,7 +162,25 @@ def check_settings(j, models):
             raise ValueError(f"{k} must be a whole number from {lo} to {hi}")
     if "guard" in j:
         Gd.check(j["guard"])
-    for k in ("registration_open", "log_content", "guard_admins"):
+    if "registration" in j and j["registration"] not in ("closed", "approve", "open"):
+        raise ValueError("registration must be closed, approve or open")
+    if "auto_approve_domains" in j:
+        if not isinstance(j["auto_approve_domains"], list) or not all(isinstance(d, str) and re.fullmatch(r"@?[A-Za-z0-9.-]+\.[A-Za-z]{2,}", d.strip()) for d in j["auto_approve_domains"]):
+            raise ValueError("auto_approve_domains must be a list of domains such as example.org")
+        j["auto_approve_domains"] = [d.strip().lower().lstrip("@") for d in j["auto_approve_domains"]]
+    if {"tiers", "default_tier", "agents", "checks"} & set(j):
+        import policy, checks                     # they need this module
+        tiers = policy.check_tiers(j.get("tiers", settings()["tiers"]), models)
+        if j.get("default_tier", settings()["default_tier"]) not in tiers:
+            raise ValueError("default_tier must be one of the tiers")
+        policy.check_rules({"agents": j.get("agents", {})}, None)
+        if "agents" in j:
+            j["agents"] = {**settings()["agents"], **j["agents"]}
+        checks.check_config(j.get("checks", []))
+        lost = {r["tier"] for r in db().execute("SELECT DISTINCT tier FROM accounts WHERE tier IS NOT NULL")} - set(tiers)
+        if lost:
+            raise ValueError(f"accounts still use the tier(s) {', '.join(sorted(lost))}")
+    for k in ("log_content", "guard_admins"):
         if k in j and not isinstance(j[k], bool):
             raise ValueError(f"{k} must be true or false")
     if "sso" in j:
@@ -159,20 +190,47 @@ def check_settings(j, models):
 
 def check_limits(lim):
     lim = lim or {}
-    if not isinstance(lim, dict) or set(lim) - {"max_requests", "tokens_per_day", "models"}:
-        raise ValueError("limits takes max_requests, tokens_per_day, models")
-    for k in ("max_requests", "tokens_per_day"):
-        if k in lim and (isinstance(lim[k], bool) or not isinstance(lim[k], int) or lim[k] < 0):
-            raise ValueError(f"{k} must be a whole number")
-    if "models" in lim and not (isinstance(lim["models"], list) and all(isinstance(m, str) for m in lim["models"])):
-        raise ValueError("models must be a list of names")
-    return lim
+    import policy
+    return policy.check_rules(lim, None)
 
 
 # ---------- accounts ----------
 def _acc(name):
-    r = db().execute("SELECT name, role, disabled, limits FROM accounts WHERE name=?", (name,)).fetchone()
-    return None if r is None or r["disabled"] else {"name": r["name"], "role": r["role"], "limits": json.loads(r["limits"] or "{}")}
+    r = db().execute("SELECT name, role, disabled, pending, limits, tier, self_limit FROM accounts WHERE name=?", (name,)).fetchone()
+    return None if r is None or r["disabled"] or r["pending"] else {"name": r["name"], "role": r["role"], "limits": json.loads(r["limits"] or "{}"),
+                                                                    "tier": r["tier"], "self_limit": r["self_limit"]}
+
+
+def is_pending(name):
+    r = db().execute("SELECT pending FROM accounts WHERE name=?", (name,)).fetchone()
+    return bool(r and r["pending"])
+
+
+# invites: a code that lets someone in at once, in a given tier
+def invite_create(tier, uses, days, note, by):
+    code = "inv_" + secrets.token_urlsafe(18)
+    db().execute("INSERT INTO invites(hash, id, tier, note, uses_left, by, created, expires) VALUES(?,?,?,?,?,?,?,?)",
+                 (_hash(code), secrets.token_hex(4), tier, note, uses, by, time.time(), time.time() + days * 86400))
+    return code
+
+
+def invite_list():
+    db().execute("DELETE FROM invites WHERE expires < ? OR uses_left < 1", (time.time(),))
+    return [dict(r) for r in db().execute("SELECT id, tier, note, uses_left, by, created, expires FROM invites ORDER BY created DESC")]
+
+
+def invite_delete(iid):
+    return db().execute("DELETE FROM invites WHERE id=?", (iid,)).rowcount > 0
+
+
+def invite_tier(code):
+    """The tier of a valid invite, or None."""
+    r = db().execute("SELECT tier FROM invites WHERE hash=? AND uses_left > 0 AND expires > ?", (_hash(code), time.time())).fetchone()
+    return r["tier"] if r else None
+
+
+def invite_use(code):
+    db().execute("UPDATE invites SET uses_left=uses_left-1 WHERE hash=?", (_hash(code),))
 
 
 def account(name):
@@ -265,7 +323,7 @@ def has_admin():
     return db().execute("SELECT 1 FROM accounts WHERE role='admin' AND disabled=0").fetchone() is not None
 
 
-def create(name, role="user", note=None, password=None, email=None, sso_sub=None, with_key=True):
+def create(name, role="user", note=None, password=None, email=None, sso_sub=None, with_key=True, tier=None, pending=False):
     """Returns the first API key (shown once). Raises ValueError for a bad or taken name."""
     if not NAME.match(name or "") or name == "admin":
         raise ValueError("account names: 2-40 characters, a-z 0-9 _ . - (starting with a letter or digit), not 'admin'")
@@ -274,8 +332,8 @@ def create(name, role="user", note=None, password=None, email=None, sso_sub=None
     if password:
         _pw_check(password)
     try:
-        db().execute("INSERT INTO accounts(name, role, key_hash, note, email, sso_sub, created) VALUES(?,?,?,?,?,?,?)",
-                     (name, role, secrets.token_hex(32), str(note)[:200] if note else None, str(email)[:200] if email else None, sso_sub, time.time()))
+        db().execute("INSERT INTO accounts(name, role, key_hash, note, email, sso_sub, created, tier, pending) VALUES(?,?,?,?,?,?,?,?,?)",
+                     (name, role, secrets.token_hex(32), str(note)[:200] if note else None, str(email)[:200] if email else None, sso_sub, time.time(), tier, int(pending)))
     except sqlite3.IntegrityError:
         raise ValueError(f"account {name!r} already exists") from None
     if password:
@@ -293,28 +351,32 @@ def rotate(name):
 
 
 def update(name, **fields):
-    bad = set(fields) - {"role", "disabled", "note", "limits", "password"}
+    bad = set(fields) - {"role", "disabled", "note", "limits", "password", "tier", "pending", "self_limit"}
     if bad:
         raise ValueError(f"cannot change {sorted(bad)}")
     if "role" in fields and fields["role"] not in ("user", "admin"):
         raise ValueError('role must be "user" or "admin"')
     if "limits" in fields:
         fields["limits"] = json.dumps(check_limits(fields["limits"]))
+    if fields.get("tier") is not None and "tier" in fields and fields["tier"] not in settings()["tiers"]:
+        raise ValueError(f"tier must be one of {', '.join(settings()['tiers'])}")
+    if "self_limit" in fields and fields["self_limit"] is not None and (isinstance(fields["self_limit"], bool) or not isinstance(fields["self_limit"], int) or not 0 <= fields["self_limit"] <= 10**12):
+        raise ValueError("the limit must be a whole number; 0 = none")
     if "password" in fields:
         password_set(name, fields.pop("password"))
         sessions_delete(name)
     for k, v in fields.items():
-        db().execute(f"UPDATE accounts SET {k}=? WHERE name=?", (int(bool(v)) if k == "disabled" else v, name))
+        db().execute(f"UPDATE accounts SET {k}=? WHERE name=?", (int(bool(v)) if k in ("disabled", "pending") else v, name))
     return get(name)
 
 
 def get(name):
-    r = db().execute("SELECT name, role, note, email, created, disabled, last_used, limits FROM accounts WHERE name=?", (name,)).fetchone()
+    r = db().execute("SELECT name, role, note, email, created, disabled, pending, tier, self_limit, last_used, limits FROM accounts WHERE name=?", (name,)).fetchone()
     return {**dict(r), "limits": json.loads(r["limits"] or "{}")} if r else None
 
 
 def list_accounts():
-    rows = db().execute("""SELECT a.name, a.role, a.note, a.email, a.created, a.disabled, a.last_used, a.limits, a.sso_sub IS NOT NULL AS sso,
+    rows = db().execute("""SELECT a.name, a.role, a.note, a.email, a.created, a.disabled, a.pending, a.tier, a.last_used, a.limits, a.sso_sub IS NOT NULL AS sso,
                                   (SELECT COUNT(*) FROM chats c WHERE c.account=a.name) AS chats
                            FROM accounts a ORDER BY a.created""")
     return [{**dict(r), "limits": json.loads(r["limits"] or "{}")} for r in rows]

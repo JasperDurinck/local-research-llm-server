@@ -14,22 +14,104 @@ import guard as Gd
 import tools as T
 
 PROFILE_FIELDS = {"description": str, "system": str, "info": str, "use_tools": (str, list, bool), "think": bool,
-                  "guard": dict, "max_tokens": int, "temperature": (int, float), "model": str, "shared": bool}
+                  "guard": dict, "agent": bool, "tiers": list, "max_tokens": int, "temperature": (int, float), "model": str, "shared": bool}
 PROFILE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 MAX_INFO = 40_000                 # characters, about 10k tokens: minutes of reading on a CPU, then cached
 
 
 def visible(account, kind):
-    """The account's own items plus those the admin shares with everyone; own items win."""
-    out = {} if account == "admin" else {n: d for n, d in A.items("admin", kind).items() if d.get("shared")}
+    """The account's own items plus those the admin shares (with everyone, or with the tiers the item names); own items win."""
+    if account == "admin":
+        return A.items("admin", kind)
+    acc = A.account(account)
+    tier = G.Pol.of(acc)["tier"] if acc else None
+    out = {n: d for n, d in A.items("admin", kind).items() if d.get("shared") and (not d.get("tiers") or tier is None or tier in d["tiers"])}
     return {**out, **A.items(account, kind)}
+
+
+# ---------- agents that ask other agents: a profile with "agent": true can be asked by a model through the tool ask_agent ----------
+class Chain:
+    """Shared by a request and everything it starts: how deep, how many calls and how many tokens are still allowed."""
+    def __init__(self, acc):
+        a = G.Pol.of(acc)["agents"]
+        self.depth, self.calls, self.tokens, self.path = a["depth"], a["calls"], a["tokens"], ()
+        self.shared = {"calls": 0, "tokens": 0}
+
+    def below(self, name):
+        c = object.__new__(Chain)
+        c.__dict__.update(self.__dict__, path=self.path + (name,))
+        return c
+
+    def spend(self, n):
+        if self.path:
+            self.shared["tokens"] += n or 0
+
+    def why_not(self, name):
+        if len(self.path) >= self.depth:
+            return f"agents may call each other at most {self.depth} deep"
+        if name in self.path:
+            return f"{name} is already working on this; agents may not call in a circle"
+        if self.shared["calls"] >= self.calls:
+            return f"the limit of {self.calls} agent calls for this request is used up"
+        if self.shared["tokens"] >= self.tokens:
+            return f"the limit of {self.tokens} tokens for agents in this request is used up"
+
+
+def agents_of(acc, chain=None):
+    return {n: d for n, d in visible(acc["name"], "profile").items() if d.get("agent") and (chain is None or n not in chain.path)}
+
+
+def agent_tool(acc, chain=None):
+    """The tool ask_agent, if this account has agents and may still go deeper."""
+    chain = chain or Chain(acc)
+    ag = agents_of(acc, chain)
+    if not ag or len(chain.path) >= chain.depth:
+        return {}
+    return {"ask_agent": dict(name="ask_agent", set="agents", host=None, manual=True, fn=None, required=["agent", "message"], keywords="", params={
+        "agent": {"type": "string", "enum": sorted(ag)}, "message": T.S("the complete question, with all it needs to know")},
+        description="Ask a specialist and get its answer. " + " ".join(f"{n}: {(d.get('description') or 'no description')[:150]}." for n, d in sorted(ag.items())))}
+
+
+async def ask_agent(acc, args, chain, client_id, priority):
+    try:
+        a = json.loads(args or "{}")
+        name, text = a["agent"], a["message"]
+        if not isinstance(name, str) or not isinstance(text, str) or not text.strip():
+            raise ValueError
+    except (ValueError, KeyError, TypeError):
+        return {"error": 'give "agent" and "message"'}
+    if name not in agents_of(acc):
+        return {"error": f"there is no agent {name!r}"}
+    if why := chain.why_not(name):
+        return {"error": why}
+    if G._over_limit(acc):
+        return {"error": "the daily limit of this account is used up"}
+    chain.shared["calls"] += 1
+    sub = chain.below(name)
+    try:
+        j = expand(acc, {"profile": name, "messages": [{"role": "user", "content": text}]})
+        names = G._tool_names(j.pop("use_tools", None), j["messages"], acc)
+        want, e = G._pick(acc, j.get("model"))
+        if e:
+            raise ValueError(json.loads(e.body)["error"]["message"])
+    except ValueError as e:
+        return {"error": str(e)}
+    j.setdefault("max_tokens", 800)
+    j.setdefault("temperature", 0.2)
+    j.setdefault("chat_template_kwargs", {"enable_thinking": False})
+    r, err = await G._agent_collect(G._agent(acc, "/v1/agents/" + name, j, names, want, None, client_id, priority, sub))
+    if err:
+        return {"error": str(err.get("message", err))[:300]}
+    return {"agent": name, "answer": r["content"].strip(), **({"unfinished": r["finish_reason"]} if r["finish_reason"] != "stop" else {}),
+            **({"used": [x["name"] for x in r["tool_runs"]]} if r["tool_runs"] else {})}
 
 
 def custom_tools(acc):
     hosts = None if G._admin(acc) else A.settings()["tool_hosts"]
+    own_ok = G.Pol.of(acc)["own_tools"]
     out = {}
     for n, d in visible(acc["name"], "tool").items():
-        if d.get("shared") or hosts is None or T.host_of(d["url"]) in hosts:      # removing a host disables its tools
+        if d.get("shared") or hosts is None or own_ok and T.host_of(d["url"]) in hosts:      # removing a host disables its tools
             out[n] = T.http_tool(n, d)
     return out
 
@@ -45,7 +127,11 @@ def check_profile(acc, d):
         raise ValueError(f"system + info may be at most {MAX_INFO} characters")
     if d.get("shared") and not G._admin(acc):
         raise ValueError("only the admin can share with other accounts")
-    T.select(d.get("use_tools"), (), custom_tools(acc))
+    T.select(d.get("use_tools"), (), {**custom_tools(acc), "ask_agent": {"set": "agents", "manual": True}})
+    if d.get("agent") and not d.get("description"):
+        raise ValueError("an agent needs a description, so that others know when to ask it")
+    if d.get("tiers") and (not d.get("shared") or not all(t in A.settings()["tiers"] for t in d["tiers"])):
+        raise ValueError("tiers is a list of known tiers, for shared profiles")
     Gd.check(d.get("guard", {}))
     if d.get("model") and d["model"] not in G._allowed(acc):
         raise ValueError(f"model {d['model']!r} is not available")
@@ -116,6 +202,8 @@ async def item(request):
     d = await G._json(request)
     try:
         if kind == "tool":
+            if not G.Pol.of(acc)["own_tools"]:
+                raise ValueError("this account may not register its own tools")
             d = T.check_http_tool(name, d, None if G._admin(acc) else A.settings()["tool_hosts"])
             if d.get("shared") and not G._admin(acc):
                 raise ValueError("only the admin can share with other accounts")
@@ -242,8 +330,8 @@ async def jobs(request):
         return G._err(400, str(e), "bad_request")
     if (e := G._over_limit(acc)):
         return e
-    if A.jobs_open(acc["name"]) >= A.settings()["max_queued_jobs"]:
-        return G._err(429, "too many unfinished jobs for this account", "rate_limit")
+    if A.jobs_open(acc["name"]) >= (cap := G.Pol.of(acc)["max_queued_jobs"]):
+        return G._err(429, "too many unfinished jobs for this account" if cap else "this account may not use background jobs", "rate_limit")
     jid = A.job_create(acc["name"], j["request"], str(j["tag"])[:100] if j.get("tag") else None)
     wake.set()
     return JSONResponse({"id": jid, "status": "queued"}, status_code=202)
