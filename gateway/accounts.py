@@ -279,7 +279,7 @@ def account(name):
 def lookup(key):
     """The account of an API key, or None. Disabled accounts are refused."""
     r = db().execute("SELECT account, agent FROM keys WHERE hash=?", (_hash(key),)).fetchone() if key else None
-    acc = _acc(r["account"]) if r else None
+    acc = (account if r["agent"] else _acc)(r["account"]) if r else None      # account(): also the built-in admin, who has no row
     return {**acc, "role": "user", "only_agent": r["agent"]} if acc and r["agent"] else acc      # a key of one agent: never an admin, see app._authorized
 
 

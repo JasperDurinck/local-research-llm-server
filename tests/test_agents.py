@@ -68,6 +68,9 @@ async def main():
         s, r = await call("POST", a + "/keys", {"label": "by the admin"}, "master-key"); ok(s == 404, "an admin is not in it by being admin")
         await call("PUT", a + "/people/cas", {"role": "user"}, K["ann"]); s, r = await call("POST", "/v1/chat/completions", {"messages": [{"role": "user", "content": "x"}]}, pk); ok(s == 401, "the key stops when its maker is no longer editor", s)
 
+        s, r = await call("POST", "/v1/agents", {"name": "Of the admin", "description": "x"}); s, r2 = await call("POST", f"/v1/agents/{r['id']}/keys", {}); script[:] = ["fine"]
+        s, x = await call("POST", "/v1/chat/completions", {"messages": [{"role": "user", "content": "x"}]}, r2["key"]); ok(s == 200, "a key made by the built-in admin works", x); s, x = await call("GET", "/admin/settings", key=r2["key"]); ok(s == 401, "without any admin rights"); await call("DELETE", f"/v1/agents/{r['id']}")
+
         # jobs, asking by itself, limits of the caller
         script[:] = [{"call": "item_stock", "args": {"sku": "C"}}, "done"]; s, r = await call("POST", "/v1/jobs", {"request": ask()}, K["bob"]); s, r = await call("GET", f"/v1/jobs/{r['id']}?wait=5", key=K["bob"]); ok(r["status"] == "done" and r["result"]["tool_runs"][0]["result"] == {"stock": 7}, "background jobs", r)
         await call("PUT", "/admin/settings", {"agents": {"depth": 1, "calls": 4, "tokens": 5000}}); script[:] = [{"call": "ask_agent", "args": {"agent": "stock_helper", "message": "A1?"}}, {"call": "item_stock", "args": {"sku": "A1"}}, "7", "It is 7."]
