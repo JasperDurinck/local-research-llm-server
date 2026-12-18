@@ -124,7 +124,7 @@ SETTINGS = {
     "CACHE_RAM_MB": (_int(0, 1048576), "Prompt cache (MB)", "keeps recent conversations warm after they lose their slot", "load"),
     "IDLE_UNLOAD_MIN": (_int(0, 100000), "Unload after idle (min)", "0 = never", "now"),
     "LOAD_TIMEOUT_S": (_int(10, 7200), "Load timeout (s)", "give up loading a model after this time", "load"),
-    "BATCH": (_int(32, 8192), "Prompt reading step (tokens)", "512 was fastest here; smaller steps read slower", "load"),
+    "BATCH": (_int(32, 8192), "Prompt reading step (tokens)", "smaller steps read slower", "load"),
     "MAX_QUEUE": (_int(1, 100000), "Queue length", "requests that may wait; more are refused", "now"),
     "MODELS_DISK_GB": (_int(1, 100000), "Disk for models (GB)", "downloads that would exceed it are refused", "now"),
     "DEVICE": (_choice("cpu", "gpu"), "Default device", "gpu needs a GPU build: scripts/build.sh gpu", "load"),

@@ -16,7 +16,7 @@ import tools as T
 PROFILE_FIELDS = {"description": str, "system": str, "info": str, "use_tools": (str, list, bool, dict), "think": bool,
                   "guard": dict, "agent": bool, "tiers": list, "max_tokens": int, "temperature": (int, float), "model": str, "shared": bool}
 PROFILE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
-MAX_INFO = 40_000                 # characters, about 10k tokens: minutes of reading on a CPU, then cached
+MAX_INFO = 40_000                 # characters, about 10k tokens: a long first reading on a CPU, then cached
 
 
 def visible(account, kind):

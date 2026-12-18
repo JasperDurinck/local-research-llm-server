@@ -12,3 +12,7 @@ tasks/
 data/
 .env
 manifest.local.toml
+
+# notes and measurements of one machine: never in the repository
+local-notes/
+bench/results/

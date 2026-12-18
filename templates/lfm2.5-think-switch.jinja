@@ -92,7 +92,7 @@
                 {{- "<think>\n" + _th + "\n</think>\n" -}}
             {%- endif -%}
         {%- elif _th is none -%}
-            {#- a thinking-off turn was generated after "<think>\n</think>" (the form with the fewest leftovers; render it the same way so the KV cache matches -#}
+            {#- a thinking-off turn was generated after "<think>\n</think>" (the form with the fewest leftovers); render it the same way so the KV cache matches -#}
             {{- "<think>\n</think>" -}}
         {%- endif -%}
         {%- set _cfm_tag = "CONTINUE_FINAL_MESSAGE_TAG " -%}
