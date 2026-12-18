@@ -204,8 +204,9 @@ async def manifest(request, acc, j):
         d, warn = M.export()
         return PlainTextResponse(M.dumps(d), headers={"X-Notes": "; ".join(warn)})
     dry = j.get("dry_run", True) is not False
-    ch = M.apply(tomllib.loads(str(j.get("toml", ""))), dry=dry)
-    return {"dry_run": dry, "changes": ch, "to_download": M.to_download()}
+    d = tomllib.loads(str(j.get("toml", "")))
+    ch = M.apply(d, dry=dry)
+    return {"dry_run": dry, "changes": ch, "to_download": M.to_download(d)}
 
 
 routes = [

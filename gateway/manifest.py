@@ -127,18 +127,19 @@ def apply(d, dry=False):
     return changes + [f"MISSING in .env: {k}" for k in missing]
 
 
-def to_download():
-    allowed = set(A.settings()["allowed_models"]) | {C.config()["MODEL"]} | set(C.overrides()["models"])
+def to_download(d):
+    """Models of the manifest, and those accounts may use, that are not on disk yet."""
+    allowed = {m.get("name") for m in d.get("models", [])} | set(A.settings()["allowed_models"]) | {C.config()["MODEL"]} | set(C.overrides()["models"])
     return [n for n, m in C.models().items() if n in allowed and not (C.ROOT / "models" / m["file"]).exists()]
 
 
-async def _download():
+async def _download(d):
     import hub
-    for n in to_download():
+    for n in to_download(d):
         hub.start(n)
         while hub.downloads[n]["state"] in ("running", "checking"):
-            d = hub.downloads[n]
-            print(f"\r{n}: {d['state']} {d['done'] / 1e9:.2f} of {d['total'] / 1e9:.2f} GB", end="", flush=True)
+            s = hub.downloads[n]
+            print(f"\r{n}: {s['state']} {s['done'] / 1e9:.2f} of {s['total'] / 1e9:.2f} GB", end="", flush=True)
             await asyncio.sleep(1)
         print(f"\r{n}: {hub.downloads[n]['state']} {hub.downloads[n]['error'] or ''}" + " " * 30)
 
@@ -152,12 +153,13 @@ if __name__ == "__main__":
             for w in warn:
                 print("note: " + w, file=sys.stderr)
         elif a[:1] in (["check"], ["apply"]) and len(a) >= 2:
-            ch = apply(tomllib.loads(open(a[1]).read()), dry=a[0] == "check")
+            d = tomllib.loads(open(a[1]).read())
+            ch = apply(d, dry=a[0] == "check")
             print("\n".join(("would change: " if a[0] == "check" else "done: ") * (not c.startswith("MISSING")) + c for c in ch) or "nothing to change")
             if a[0] == "apply" and "--download" in a:
-                asyncio.run(_download())
-            elif to_download():
-                print("not downloaded yet: " + ", ".join(to_download()) + " (add --download, or use the Models page)")
+                asyncio.run(_download(d))
+            elif to_download(d):
+                print("not downloaded yet: " + ", ".join(to_download(d)) + " (add --download, or use the Models page)")
         else:
             sys.exit(__doc__)
     except (ValueError, OSError) as e:
