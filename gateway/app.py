@@ -1827,6 +1827,14 @@ async def healthz(request):
                          "loaded": [m["model"] for m in s["loaded"]]})
 
 
+class Static(StaticFiles):
+    """The files of the page. "no-cache": a browser may keep them, but asks each time whether they are still the same."""
+    def file_response(self, *a, **k):
+        r = super().file_response(*a, **k)
+        r.headers["Cache-Control"] = "no-cache"
+        return r
+
+
 PAGES = {"", "login", "chat", "agents", "tools", "api", "projects", "models", "usage", "status", "settings", "console", "bookings", "data"}
 
 
@@ -1837,6 +1845,8 @@ async def page(request):
     if name not in PAGES:
         return Response("not found", status_code=404)
     s, text = A.settings(), (ROOT / "web" / f"{name or 'home'}.html").read_text()
+    # each version of a file has its own address, so a browser never mixes old and new ones after an update
+    text = re.sub(r'"/static/([\w.-]+\.(?:js|css))"', lambda m: f'"/static/{m[1]}?v={(ROOT / "web" / m[1]).stat().st_mtime_ns // 10**6:x}"', text)
     text = text.replace("{{site}}", html.escape(s["site_name"] or "local-research-llm-server")).replace("{{about}}", html.escape(s["site_text"]))
     return Response(text, media_type="text/html", headers={
         "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
@@ -1910,7 +1920,7 @@ app = Starlette(
         *Live.routes, *Web.routes, *Data.routes, Route("/v1/models", list_models),
         *Tk.routes,
         Route("/v1/{path:path}", Live.keepable(abortable(proxy)), methods=["GET", "POST"]),
-        Mount("/static", StaticFiles(directory=ROOT / "web")),
+        Mount("/static", Static(directory=ROOT / "web")),
         Route("/{name}", page),
     ],
     lifespan=lifespan,
