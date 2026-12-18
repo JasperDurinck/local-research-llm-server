@@ -41,6 +41,8 @@ async def main():
         n = len(project_calls); await call("POST", "/v1/chat/completions", msg("x", use_tools=["calculator"]), K); ok(len(project_calls) == n, "a tool that was not loaded is not run")
         await call("PUT", "/admin/settings", {"tool_hosts": []}); s, r = await call("POST", "/v1/tools/item_stock", {"sku": "1"}, K); ok(s == 404, "removing the host disables its tools")
 
+        script[:] = [{"call": "calculator", "args": {"expression": "2*3"}}, "6"]; await call("POST", "/v1/chat/completions", msg("what is 2 * 3", use_tools="auto"), K); ok("Call the tool calculator" in seen[-2]["messages"][-1]["content"], "a clear calculation names the tool to call"); ok(seen[-1]["messages"][-3]["content"] == "what is 2 * 3", "only in the first step")
+        script[:] = [{"call": "calculator", "args": {"expression": "2*3"}}] * 2 + ["6"]; s, r = await call("POST", "/v1/chat/completions", msg("x", use_tools="math"), K); ok("already have" in r["tool_runs"][1]["result"]["note"] and r["choices"][0]["message"]["content"] == "6", "a repeated call is not run again", r["tool_runs"])
         # profiles
         s, r = await call("PUT", "/v1/profiles/p", {"system": "Be brief.", "info": "Shop opens at 9.", "use_tools": ["calculator"], "temperature": 0.1, "think": False}, K); ok(s == 200, "profile saved", r)
         script[:] = ["ok"]; s, r = await call("POST", "/v1/chat/completions", msg(profile="p", temperature=0.9), K); b = seen[-1]

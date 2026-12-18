@@ -759,6 +759,9 @@ async def _agent(acc, path, body, names, want, keep, client_id=None, priority=1)
         redact = Gd.Filter({t: "redact" for t in g["input"]})
         private = Gd.Filter({t: "block" for t in {**g["input"], **g["output"]}})
     body = _tool_body(body, names, extra)
+    plain, last, had = body["messages"], body["messages"][-1], {}       # had: results of this request by call
+    if names and last.get("role") == "user" and isinstance(last.get("content"), str) and (must := T.must_calculate(last["content"], names)):
+        body["messages"] = plain[:-1] + [{**last, "content": last["content"] + T.MUST.format(must)}]      # for the first step only
     me = {"client_id": client_id[:64] if client_id else None, "account": acc["name"], "cancelled": False}
     agents[id(me)] = me
     total = {"prompt_n": 0, "predicted_n": 0, "prompt_ms": 0.0, "predicted_ms": 0.0}
@@ -857,18 +860,21 @@ async def _agent(acc, path, body, names, want, keep, client_id=None, priority=1)
                 calls = [calls[k] for k in sorted(calls)]
                 t0 = time.time()
                 async def one(c):
+                    if (c["name"], c["arguments"]) in had:
+                        return {"result_again": had[c["name"], c["arguments"]], "note": "You already have this result. Answer the question now."}
                     if c["name"] not in names:
                         return {"error": f"no tool {c['name']!r}"}
                     if g and ((T.TOOLS.get(c["name"]) or extra.get(c["name"]) or {}).get("host")) and (bad := private.found(c["arguments"])):
                         return {"error": f"not sent: a filter keeps {', '.join(bad)} on this machine"}
                     return await T.run(c["name"], c["arguments"], extra)
                 results = await asyncio.gather(*(one(c) for c in calls))
+                had.update({(c["name"], c["arguments"]): r for c, r in zip(calls, results) if not (isinstance(r, dict) and "result_again" in r)})
                 msg = {"role": "assistant", "content": text, "tool_calls": [
                     {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["arguments"]}} for c in calls]}
                 if think:
                     msg["reasoning_content"] = think
                 new = [msg] + [{"role": "tool", "tool_call_id": c["id"], "content": redact(T.render(r)) if g else T.render(r)} for c, r in zip(calls, results)]
-                body["messages"] = body["messages"] + new
+                plain = body["messages"] = plain + new
                 yield {"object": "chat.completion.chunk", "choices": [], "tool_messages": new, "tool_runs": [
                     {"name": c["name"], "arguments": c["arguments"], "result": r, "source": (T.TOOLS.get(c["name"]) or extra.get(c["name"]) or {}).get("host")}
                     for c, r in zip(calls, results)], "tool_seconds": round(time.time() - t0, 2)}

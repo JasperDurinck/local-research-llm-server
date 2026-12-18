@@ -39,6 +39,9 @@ for q, want in [("What is Apple stock trading at?", "stock_quote"), ("How many e
                 ("how many shares if I risk 1% with a stop at 96", "position_size"), ("how many days until 2027-03-01", "date_calc")]:
     s = T.select("auto", [q]); ok(want in s, f"auto: {q!r} -> {s}")
 ok(T.select("auto", ["test"]) == ["calculator"], "auto: 'test' loads only the calculator")
+for q, want in [("Standard deviation of 12, 15, 11, 19?", 1), ("What is 48271 * 9137?", 1), ("(3+4) * 2", 1), ("12 times 14", 1), ("My account is 50000, risk 1%, entry 100, stop 96. How many shares?", 1), ("percent change from 52.10 to 50.95", 1), ("convert 187 lbs to 85 kg?", 1), ("What is 17% of 88213 plus 5?", 1), ("3 / 7 + 2 / 9", 1),
+                ("What is a standard deviation?", 0), ("Explain option volatility", 0), ("What happened between 2020 and 2024?", 0), ("Compare chapter 2 and chapter 3", 0), ("Meet on 18/12/2026 or 19/12/2026", 0), ("Is 91 prime?", 0), ("Call 1-2 people", 0)]:
+    ok(bool(T.must_calculate(q, T.select("auto", [q]))) == bool(want), f"must calculate {'yes' if want else 'no'}: {q}")
 if "--web" in sys.argv:
     async def web():
         calls = [("stock_quote", {"symbol": "AAPL"}), ("stock_quote", {"symbol": "ZZZZNOPE"}), ("crypto_price", {"coin": "BTC"}),

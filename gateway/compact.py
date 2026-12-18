@@ -64,6 +64,17 @@ def missing_numbers(old, summary):
     return sorted(num(" ".join(m["content"] for m in old if m.get("role") == "user" and isinstance(m.get("content"), str))) - num(summary))[:50]
 
 
+def keep_numbers(old, summary):
+    """Add the sentences with numbers the summary lost, word for word. Returns (summary, numbers still missing)."""
+    lost, add = set(missing_numbers(old, summary)), []
+    for m in old:
+        for sent in re.split(r"(?<=[.!?])\s+|\n", m["content"]) if m.get("role") == "user" and isinstance(m.get("content"), str) else ():
+            if lost & set(missing_numbers([{"role": "user", "content": sent}], "")) and len(sent) < 400 and sum(map(len, add)) < 1500:
+                add.append(sent.strip())
+                lost -= set(missing_numbers([{"role": "user", "content": sent}], ""))
+    return summary + ("\n\nThe user also said: " + " ".join(f'"{s}"' for s in add) if add else ""), sorted(lost)
+
+
 async def _ask(acc, model, messages, names, cid):
     r, e = await G._agent_collect(G._agent(acc, "/v1/compact", {"messages": messages, "temperature": 0, "max_tokens": 600,
                                                                "chat_template_kwargs": {"enable_thinking": False}}, names, model, None, cid))
@@ -129,8 +140,9 @@ async def compact(request, acc, j):
     text, e = await summarise(acc, want, sys_ + old, limit, G._tool_names(j.get("use_tools"), msgs, acc), request.headers.get("x-client-id"))
     if e:
         return e
+    text, lost = keep_numbers(old, text)
     out = [with_summary(sys_, text)] + new
-    return {"messages": out, "removed": len(old), "summary": text, "missing_numbers": missing_numbers(old, text),
+    return {"messages": out, "removed": len(old), "summary": text, "missing_numbers": lost,
             "estimated_tokens": {"before": size(msgs), "after": size(out)}}
 
 
@@ -151,10 +163,11 @@ async def compact_chat(acc, chat, keep, cid=None, opts=None):
     text, e = await summarise(acc, want, hist, limit, G._tool_names((opts or chat["settings"]).get("use_tools"), hist, acc), cid)
     if e:
         return None, e
+    text, lost = keep_numbers(old, text)
     for m in old:
         A.update_message(m["id"], m["content"], m["reasoning"], {**(m["meta"] or {}), "compacted": True})
     A.chat_update(acc["name"], chat["id"], settings={**chat["settings"], "summary": text})
-    return {"compacted": len(old), "summary": text, "missing_numbers": missing_numbers(old, text)}, None
+    return {"compacted": len(old), "summary": text, "missing_numbers": lost}, None
 
 
 def nearly_full(chat, msgs, model):

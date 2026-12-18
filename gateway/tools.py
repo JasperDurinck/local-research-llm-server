@@ -433,6 +433,23 @@ def select(spec, user_texts=(), extra=None):
     return out
 
 
+def must_calculate(text, names):
+    """The loaded tool a message clearly needs, or None: at least two numbers, and either arithmetic or a strong match with a math or
+    finance tool. Small models sometimes skip the tool and make the result up."""
+    text = re.sub(r"\b\d{1,4}([/.-])\d{1,2}\1\d{1,4}\b", " ", text)               # dates are not arithmetic
+    if len(re.findall(r"(?<![\w.])\d[\d.,]*", text)) < 2:
+        return None
+    for n, _ in search(text, 1, 4.0):
+        if n in names and n != "calculator" and TOOLS[n]["set"] in ("math", "finance"):
+            return n
+    if "calculator" in names and re.search(r"\d\s*%?\s*(?:[*×÷^+/]|\*\*|\b(?:times|plus|minus|divided by)\b)\s*\(?-?\d", text):
+        return "calculator"
+
+
+# added to the question for the model only; llama.cpp ignores tool_choice "required" for LFM models
+MUST = "\n(Call the tool {} for this; do not calculate yourself.)"
+
+
 def schema(name, extra=None):
     t = (extra or {}).get(name) or TOOLS[name]
     return {"type": "function", "function": {"name": name, "description": t["description"],

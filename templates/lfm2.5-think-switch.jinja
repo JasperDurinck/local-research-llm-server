@@ -84,8 +84,8 @@
                 {{- "<think>\n" + _th + "\n</think>\n" -}}
             {%- endif -%}
         {%- elif _th is none -%}
-            {#- a thinking-off turn was generated after "<think></think>"; render it the same way so the KV cache matches -#}
-            {{- "<think></think>" -}}
+            {#- a thinking-off turn was generated after "<think>\n</think>" (the form with the fewest leftovers; render it the same way so the KV cache matches -#}
+            {{- "<think>\n</think>" -}}
         {%- endif -%}
         {%- set _cfm_tag = "CONTINUE_FINAL_MESSAGE_TAG " -%}
         {%- set _has_cfm = false -%}
@@ -121,5 +121,5 @@
 {%- endfor -%}
 {%- if add_generation_prompt -%}
     {{- "<|im_start|>assistant\n" -}}
-    {%- if enable_thinking is defined and not enable_thinking -%}{{- "<think></think>" -}}{%- endif -%}
+    {%- if enable_thinking is defined and not enable_thinking -%}{{- "<think>\n</think>" -}}{%- endif -%}
 {%- endif -%}
