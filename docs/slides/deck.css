@@ -1,0 +1,21 @@
+section{padding:112px 128px;background:#FAF9F6;color:#23221F;font-family:'Inter',Arial,sans-serif;box-sizing:border-box}
+h1{font-family:'Space Grotesk',Arial,sans-serif;font-weight:600;font-size:112px;line-height:1.05;margin:0;letter-spacing:-2px}
+h2{font-family:'Space Grotesk',Arial,sans-serif;font-weight:600;font-size:64px;line-height:1.12;margin:0 0 56px;letter-spacing:-1px}
+h3{font-family:'Space Grotesk',Arial,sans-serif;font-weight:600;font-size:40px;line-height:1.2;margin:0 0 14px}
+p{font-size:34px;line-height:1.45;margin:0}
+.dark{background:#17352F;color:#F1F5F2}
+.lead{font-size:40px;line-height:1.4;color:#55524B}
+.dark .lead{color:#C4D8D2}
+.cols{display:flex;gap:32px;align-items:stretch}
+.card{flex:1;box-sizing:border-box;background:#FFFEFB;border:2px solid #E2DFD7;border-radius:16px;padding:40px 40px}
+.card p{color:#55524B}
+.soft{background:#E6EFEC;border-color:#BFD5CE}
+.card ul{margin:0;padding-left:34px;font-size:34px;line-height:1.4;color:#55524B}
+.card li{margin:0 0 16px}
+.take{margin-top:48px;font-size:34px;font-weight:600;color:#2F6F62}
+.card .num{font-family:'Space Grotesk',Arial,sans-serif;font-weight:600;font-size:112px;line-height:1.1;color:#2F6F62}
+.card .step{font-family:'Space Grotesk',Arial,sans-serif;font-weight:600;font-size:40px;color:#2F6F62;margin-bottom:14px}
+.arrow{width:44px;align-self:center;font-size:44px;text-align:center;color:#2F6F62}
+table{border-collapse:collapse;width:1664px;font-size:34px;line-height:1.35}
+th{text-align:left;font-weight:600;color:#2F6F62;padding:12px 20px 14px 0;border-bottom:3px solid #2F6F62}
+td{text-align:left;vertical-align:top;padding:20px 20px 20px 0;border-bottom:2px solid #E2DFD7;color:#3B3934}

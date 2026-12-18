@@ -1,0 +1,14 @@
+<section id="guards">
+<h2>Limits keep the machine usable for others</h2>
+<table>
+<tr><th style="width:400px">Limit</th><th style="width:400px">Default</th><th>When it is reached</th></tr>
+<tr><td><b>Memory for models</b></td><td>20 GB together</td><td>The newest model is stopped</td></tr>
+<tr><td><b>Memory for others</b></td><td>2 GB stays free</td><td>Idle models are unloaded first</td></tr>
+<tr><td><b>Processor</b></td><td>4 cores</td><td>Models can also pause for other programs</td></tr>
+<tr><td><b>One answer</b></td><td>60 min of computing</td><td>The answer is stopped and says why</td></tr>
+<tr><td><b>Per account</b></td><td>4 requests at once</td><td>New ones are refused; a daily limit is optional</td></tr>
+<tr><td><b>Disk</b></td><td>2 GB stays free</td><td>No new batches, jobs or project files</td></tr>
+</table>
+<p class="take">Admins can change every limit on the page; some apply at the next model load.</p>
+<aside>Pausing for other programs is off by default; there is a preset for shared machines. A model and another program on the same cores slow each other down badly, so pausing works better than sharing.</aside>
+</section>

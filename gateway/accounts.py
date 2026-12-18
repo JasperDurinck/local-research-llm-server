@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DB = ROOT / "data" / "accounts.db"
 REG_TOKEN_FILE = Path.home() / ".config/local-llm/register_token"
 NAME = re.compile(r"^[a-z0-9][a-z0-9_.-]{1,39}$")
-DEFAULT_SETTINGS = {"site_name": "", "site_text": "",      # what the page calls itself, e.g. the name of the group; empty = local-cpu-llm
+DEFAULT_SETTINGS = {"site_name": "", "site_text": "",      # what the page calls itself, e.g. the name of the group; empty = local-llm-server
                     "allowed_models": ["lfm2.5-8b-a1b"], "registration": "approve",        # new accounts: "closed", "approve" (an admin must allow each one) or "open"
                     "auto_approve_domains": [], # with "approve": let in at once who signs on (SSO) with a confirmed address of these domains
                     "tiers": {"member": {}}, "default_tier": "member", "agents": {"depth": 1, "calls": 4, "tokens": 20000}, "checks": [],

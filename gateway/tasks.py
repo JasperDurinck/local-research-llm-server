@@ -286,11 +286,11 @@ async def run_one(name, t, inp, acc, context=None, prio=1, client_id=None):
         await asyncio.wait({job})
         keys, shared, first, r = job.result()
     except asyncio.CancelledError:
-        mine = info.get("cancelled")
+        mine, why = info.get("cancelled"), G._stopped(info)
         job.cancel()
-        G._finish(rid, 499, error="cancelled" if mine else "client disconnected")
+        G._finish(rid, why[0], error=why[1] if mine else "client disconnected")
         if mine:
-            return {"ok": False, "error": "cancelled", "status": 499}
+            return {"ok": False, "error": why[1], "status": why[0]}
         raise
     except (httpx.HTTPError, TypeError) as e:
         G._finish(rid, 503, error=repr(e))
@@ -641,7 +641,7 @@ async def batches(request):
             raise ValueError(f"at most {MAX_KEPT} batches are kept per account; delete one that you have read")
     except ValueError as e:
         return G._err(400, str(e), "bad_request")
-    if (e := G._over_limit(acc)):
+    if (e := G._over_limit(acc) or G.disk_full()):
         return e
     if A.jobs_open(me) + open_count(me) >= (cap := G.Pol.of(acc)["max_queued_jobs"]):
         return G._err(429, "too many unfinished jobs for this account" if cap else "this account may not use background jobs", "rate_limit")

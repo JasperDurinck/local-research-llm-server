@@ -11,7 +11,7 @@ import config as C
 
 HF = "https://huggingface.co"
 MODELS = C.ROOT / "models"
-UA = {"User-Agent": "local-cpu-llm/1.0"}
+UA = {"User-Agent": "local-llm-server/1.0"}
 REPO = re.compile(r"^[A-Za-z0-9][\w.-]{0,95}/[A-Za-z0-9][\w.-]{0,95}$")
 FILE = re.compile(r"^[\w.+-]+\.gguf$")
 downloads = {}                    # model name -> {"state", "done", "total", "error", "started", "task"}

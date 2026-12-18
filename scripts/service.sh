@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # service.sh install | remove: start the server at boot and back up every night at 4:17, with the user's crontab (no root).
 set -euo pipefail
-root="$(cd "$(dirname "$0")/.." && pwd)"; tag="# local-cpu-llm"
+root="$(cd "$(dirname "$0")/.." && pwd)"; tag="# local-cpu-llm"      # the earlier name, kept so that "remove" still finds its lines
 rest=$(crontab -l 2>/dev/null | grep -vF "$tag" || true)
 case "${1:-}" in
   install) { [ -z "$rest" ] || echo "$rest"; echo "@reboot $root/scripts/gateway.sh start >/dev/null 2>&1 $tag"; echo "17 4 * * * $root/scripts/backup.sh >/dev/null 2>&1 $tag"; } | crontab -; echo "installed:"; crontab -l | grep -F "$tag";;

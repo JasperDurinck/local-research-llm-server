@@ -1,0 +1,19 @@
+<section id="system">
+<h2>One server between people, programs and models</h2>
+<div class="cols" style="gap:16px">
+<div style="flex:0.85;display:flex;flex-direction:column;gap:24px">
+<div class="card"><h3>People</h3><p>Web page with chat, projects, tools and settings</p></div>
+<div class="card"><h3>Programs</h3><p>API in the common OpenAI format</p></div>
+</div>
+<p class="arrow">→</p>
+<div class="card soft" style="flex:1.25"><h3>local-research-llm-server</h3><ul style="margin-top:20px">
+<li>Accounts and keys</li><li>Fair queue and limits</li><li>Chats and projects</li><li>Filters for personal data</li><li>Tools and batches</li><li>Loading and unloading models</li></ul></div>
+<p class="arrow">→</p>
+<div style="flex:0.85;display:flex;flex-direction:column;gap:24px">
+<div class="card"><h3>Models</h3><p>Open models, run by llama.cpp on the processor</p></div>
+<div class="card"><h3>Your tools</h3><p>Only addresses that an admin has allowed</p></div>
+</div>
+</div>
+<p class="take">Everything runs on one machine, and it only listens to that machine.</p>
+<aside>People on another computer connect through an SSH tunnel. To open it to a network, put a web server with HTTPS in front. Applications for a specific job are built outside this project and call the API.</aside>
+</section>

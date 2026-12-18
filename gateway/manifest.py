@@ -54,7 +54,7 @@ def _val(v):
 
 
 def dumps(d):
-    out = ["# local-cpu-llm setup. Apply with: scripts/manifest.sh apply <this file>",
+    out = ["# local-llm-server setup. Apply with: scripts/manifest.sh apply <this file>",
            "# Secrets are not in here: put them in .env (see .env.example) and refer to them as \"env:NAME\".", f"version = {d['version']}"]
     for k in ("config", "access", "sso"):
         out += ["", f"[{k}]"] + [f"{a} = {_val(b)}" for a, b in d.get(k, {}).items()]

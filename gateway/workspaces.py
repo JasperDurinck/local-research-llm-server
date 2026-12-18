@@ -254,6 +254,8 @@ async def member(request, me, j, pid):
 async def file_new(request, me, j, pid):
     """POST {"name", "text", "kind"?: "file" | "result"}: add a file; the same name makes a new version."""
     need(pid, me, "editor")
+    if (e := G.disk_full()):
+        return e
     return file_put(pid, me, j.get("name"), j.get("text"), j.get("kind", "file"))
 
 

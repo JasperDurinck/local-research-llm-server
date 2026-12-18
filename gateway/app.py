@@ -948,6 +948,7 @@ async def _agent(acc, path, body, names, want, keep, client_id=None, priority=1,
         yield {"object": "chat.completion.chunk", "choices": [], "tools_loaded": names}
         for step in range(MAX_TOOL_STEPS + 1):
             rid = _begin(path, True, keep, acc["name"], priority, body["messages"])
+            inflight[rid]["loop"] = me
             if client_id:
                 inflight[rid]["client_id"] = client_id[:64]
             model, err = await _acquire(rid, want)
@@ -1031,7 +1032,7 @@ async def _agent(acc, path, body, names, want, keep, client_id=None, priority=1,
             except Gd.Blocked as e:            # closing the stream below also stops the model
                 finish, calls, error = "content_filter", {}, f"filter: answer: {e}"
             except (httpx.HTTPError, httpx.StreamError) as e:
-                status, error = (499, "cancelled") if me["cancelled"] else (503, repr(e))
+                status, error = _stopped(me)[:2] if me["cancelled"] else (503, repr(e))
                 if not me["cancelled"]:
                     yield {"error": {"message": f"backend unavailable: {e!r}", "type": "backend", "code": 503}}
                     return
@@ -1047,7 +1048,7 @@ async def _agent(acc, path, body, names, want, keep, client_id=None, priority=1,
             chain.spend((timings or {}).get("prompt_n", 0) + (timings or {}).get("predicted_n", 0))
             cached = (timings or {}).get("cache_n") if cached is None else cached
             if me["cancelled"]:
-                finish = "cancelled"
+                finish = _stopped(me)[2]
             elif calls and not names:          # the caller's own tools: hand the calls over
                 yield {"object": "chat.completion.chunk", "choices": [{"index": 0, "finish_reason": None, "delta": {"tool_calls": [
                     {"index": i, "id": calls[k]["id"], "type": "function", "function": {"name": calls[k]["name"], "arguments": calls[k]["arguments"]}}
@@ -1078,7 +1079,7 @@ async def _agent(acc, path, body, names, want, keep, client_id=None, priority=1,
                     for c, r in zip(calls, results)], "tool_seconds": round(time.time() - t0, 2)}
                 if not me["cancelled"]:
                     continue
-                finish = "cancelled"
+                finish = _stopped(me)[2]
             elif calls and finish != "length":
                 finish = "tool_limit"
             tm = {**total, "cache_n": cached}
@@ -1277,8 +1278,9 @@ async def proxy(request):
             _finish(rid, 502, error=repr(e))
             return _err(502, repr(e), "backend")
         except httpx.StreamError:                     # closed by cancel()
-            _finish(rid, 499, error="cancelled")
-            return _err(499, "cancelled", "cancelled")
+            why = _stopped(inflight.get(rid))
+            _finish(rid, why[0], error=why[1])
+            return _err(*why)
         except BaseException:
             _finish(rid, 499, error="client disconnected")
             raise
@@ -1320,12 +1322,13 @@ async def proxy(request):
                             ttft = time.time() - inflight[rid]["start"]
                     timings = j.get("timings") or timings
                     usage = j.get("usage") or usage
-        except (httpx.HTTPError, asyncio.CancelledError) as e:
-            status, err = 499, f"stream aborted: {type(e).__name__}"
+        except (httpx.HTTPError, httpx.StreamError, asyncio.CancelledError) as e:      # also when cancel() closed it
+            status, err, kind = _stopped(inflight.get(rid))
             if not (inflight.get(rid) or {}).get("cancelled"):
+                err = f"stream aborted: {type(e).__name__}"
                 raise
-        except httpx.StreamError as e:                # closed by cancel()
-            status, err = 499, f"cancelled: {type(e).__name__}"
+            if kind == "time_limit" and not isinstance(e, asyncio.CancelledError):
+                yield b"data: " + json.dumps({"error": {"message": err, "type": kind, "code": status}}).encode() + b"\n\n"
         finally:
             await resp.aclose()   # closing the upstream stream frees the llama-server slot
             _finish(rid, status, timings, usage, ttft, err)
@@ -1353,6 +1356,34 @@ async def cancel_matching(match):
                 with contextlib.suppress(Exception):
                     await info["resp"].aclose()
     return len(hit)
+
+
+def _stopped(info):
+    """(status, message, type) for a request that was stopped: by its owner, or because it computed too long."""
+    if (info or {}).get("overtime"):
+        return 504, f"stopped: one answer may compute for at most {_cfg_float('ANSWER_MAX_MIN', 60):g} minutes (Settings, Machine)", "time_limit"
+    return 499, "cancelled", "cancelled"
+
+
+async def overtime(dt):
+    """Stop answers that computed longer than ANSWER_MAX_MIN. Waiting, loading and time in which the models are paused do not count; the steps
+    of one tool loop count together."""
+    limit = _cfg_float("ANSWER_MAX_MIN", 60) * 60
+    for info in list(inflight.values()):
+        if not info.get("active") or info.get("cancelled"):
+            continue
+        c = info.get("loop") or info
+        c["ran"] = c.get("ran", 0) + dt
+        if 0 < limit < c["ran"]:
+            info["overtime"] = c["overtime"] = True
+            await cancel_matching(lambda i: i is info or i is c)
+
+
+def disk_full():
+    """An error response when the disk is nearly full: then nothing large is stored any more, so that accounts and chats can still be saved."""
+    keep = _cfg_float("DISK_FREE_GB", 2)
+    if keep and shutil.disk_usage(ROOT).free < keep * 2**30:
+        return _err(507, f"the disk of the server is nearly full (less than {keep:g} GB free); ask the admin", "disk_full")
 
 
 async def cancel(request):
@@ -1583,8 +1614,9 @@ async def _chat_complete(acc, path, chat, messages, opts, client_id=None, contin
             await resp.aclose()
     except (httpx.HTTPError, httpx.StreamError) as ex:
         cancelled = inflight.get(rid, {}).get("cancelled")
-        _finish(rid, 499 if cancelled else 503, error=repr(ex))
-        return None, _err(499, "cancelled", "cancelled") if cancelled else _err(503, f"backend unavailable: {ex!r}", "backend")
+        why = _stopped(inflight.get(rid))
+        _finish(rid, why[0] if cancelled else 503, error=why[1] if cancelled else repr(ex))
+        return None, _err(*why) if cancelled else _err(503, f"backend unavailable: {ex!r}", "backend")
     except BaseException:
         _finish(rid, 499, error="client disconnected")
         raise
@@ -1792,7 +1824,7 @@ async def page(request):
     if name not in PAGES:
         return Response("not found", status_code=404)
     s, text = A.settings(), (ROOT / "web" / f"{name or 'home'}.html").read_text()
-    text = text.replace("{{site}}", html.escape(s["site_name"] or "local-cpu-llm")).replace("{{about}}", html.escape(s["site_text"]))
+    text = text.replace("{{site}}", html.escape(s["site_name"] or "local-llm-server")).replace("{{about}}", html.escape(s["site_text"]))
     return Response(text, media_type="text/html", headers={
         "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
         # only our own script files run, nothing is loaded from or sent to other sites, and no site can frame the page

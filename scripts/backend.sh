@@ -41,7 +41,7 @@ fi
 case "$DEVICE" in
   gpu) server="$BIN/llama-server-gpu"; DEV_ARGS="-ngl $GPU_LAYERS"
        [ -x "$server" ] || { echo "no GPU build: run scripts/build.sh gpu"; exit 1; }
-       free_mb=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | sort -n | tail -1)
+       free_mb=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | awk '{s+=$1} END {if (NR) print s}')      # all cards together: llama.cpp divides the layers
        if [ "$GPU_LAYERS" -ge 99 ] && [ -n "$free_mb" ] && [ $((need_kb/1024)) -gt "$free_mb" ]; then
          echo "refused: $name needs ~$((need_kb/1024)) MB of GPU memory, $free_mb MB is free"; exit 1; fi;;
   *)   server="$BIN/llama-server"; DEV_ARGS="";;

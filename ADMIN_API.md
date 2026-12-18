@@ -1,4 +1,4 @@
-# local-cpu-llm: admin calls
+# local-llm-server: admin calls
 
 For an admin, or an AI assistant writing calls for one. Write one call per line or block, in this form:
 

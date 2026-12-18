@@ -340,6 +340,8 @@ async def run_job(job):
         A.job_finish(job["id"], "failed", error=str(e.get("message", e))[:500])
     elif r["finish_reason"] == "cancelled":
         A.job_finish(job["id"], "cancelled")
+    elif r["finish_reason"] == "time_limit":
+        A.job_finish(job["id"], "failed", error=G._stopped({"overtime": True})[1])
     else:
         A.job_finish(job["id"], "done", result=G._completion(r))
 
@@ -407,7 +409,7 @@ async def jobs(request):
         prepare(acc, j.get("request"))
     except ValueError as e:
         return G._err(400, str(e), "bad_request")
-    if (e := G._over_limit(acc)):
+    if (e := G._over_limit(acc) or G.disk_full()):
         return e
     if A.jobs_open(acc["name"]) + G.Tk.open_count(acc["name"]) >= (cap := G.Pol.of(acc)["max_queued_jobs"]):
         return G._err(429, "too many unfinished jobs for this account" if cap else "this account may not use background jobs", "rate_limit")

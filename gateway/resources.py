@@ -189,6 +189,8 @@ async def _set_background(on):
 async def tick(now, dt):
     global _low
     cfg = G._config()
+    if not pauser.paused:
+        await G.overtime(dt)
     active = G.P.in_hours(cfg.get("POLITE_HOURS", ""), time.localtime().tm_hour)
     await G.B.tick(now)
     # 1. other programs first
