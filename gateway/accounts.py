@@ -30,6 +30,7 @@ DEFAULT_SETTINGS = {"site_name": "", "site_text": "",      # what the page calls
                     "tool_hosts": [],           # "host:port" that accounts' own HTTP tools may call
                     "max_requests": 4, "max_queued_jobs": 200, "tokens_per_day": 0,      # per non-admin account; 0 = no limit
                     "show_load": True,          # may accounts that are not admins see how busy the machine is? Numbers only, never names
+                    "show_data": False, "data_text": "", "data_short": "",      # page "Your data": show it to everyone? The admin's own text, and one line above a new chat
                     "log_days": 90, "log_content": False,      # request log: keep this long; also store prompts and answers?
                     "guard": {}, "guard_admins": False,      # filters for every account (guard.py); also for admins?
                     "sso": {"enabled": False, "label": "", "issuer": "", "client_id": "", "client_secret": "", "public_url": "",
@@ -163,7 +164,12 @@ def check_settings(j, models):
     for k, lo, hi in (("max_requests", 1, 10000), ("max_queued_jobs", 1, 100000), ("tokens_per_day", 0, 10**12), ("log_days", 1, 3650), ("max_keep_alive_min", 0, 100000)):
         if k in j and (isinstance(j[k], bool) or not isinstance(j[k], int) or not lo <= j[k] <= hi):
             raise ValueError(f"{k} must be a whole number from {lo} to {hi}")
-    for k, n in (("site_name", 60), ("site_text", 200)):
+    if "data_text" in j:
+        t = j["data_text"]
+        if not isinstance(t, str) or len(t) > 10000 or any(not ch.isprintable() and ch not in "\n\t" for ch in t.replace("\r\n", "\n")):
+            raise ValueError("data_text must be text of at most 10000 characters")
+        j["data_text"] = t.replace("\r\n", "\n").strip()
+    for k, n in (("site_name", 60), ("site_text", 200), ("data_short", 160)):
         if k in j:
             if not isinstance(j[k], str) or len(j[k].strip()) > n or not j[k].isprintable():
                 raise ValueError(f"{k} must be one line of at most {n} characters")
@@ -190,7 +196,7 @@ def check_settings(j, models):
         lost = {r["tier"] for r in db().execute("SELECT DISTINCT tier FROM accounts WHERE tier IS NOT NULL")} - set(tiers)
         if lost:
             raise ValueError(f"accounts still use the tier(s) {', '.join(sorted(lost))}")
-    for k in ("log_content", "guard_admins", "show_load"):
+    for k in ("log_content", "guard_admins", "show_load", "show_data"):
         if k in j and not isinstance(j[k], bool):
             raise ValueError(f"{k} must be true or false")
     if "sso" in j:

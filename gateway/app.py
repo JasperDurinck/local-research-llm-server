@@ -1968,7 +1968,7 @@ async def healthz(request):
                          "loaded": [m["model"] for m in s["loaded"]]})
 
 
-PAGES = {"", "login", "chat", "projects", "models", "usage", "status", "settings", "console", "bookings"}
+PAGES = {"", "login", "chat", "projects", "models", "usage", "status", "settings", "console", "bookings", "data"}
 
 
 async def page(request):
@@ -2029,6 +2029,7 @@ import webchats as Web                   # conversations of the page: shared, ar
 import hub as H
 import resources as R
 import bookings as B
+import datainfo as Data                  # what is stored and where, for users
 import fake
 
 app = Starlette(
@@ -2043,7 +2044,7 @@ app = Starlette(
         Route("/v1/chats", chats, methods=["GET", "POST"]),
         Route("/v1/chats/{cid}", chat_item, methods=["GET", "PATCH", "DELETE"]),
         Route("/v1/chats/{cid}/{action}", abortable(chat_action), methods=["POST"]),
-        *Live.routes, *Web.routes, Route("/v1/models", list_models),
+        *Live.routes, *Web.routes, *Data.routes, Route("/v1/models", list_models),
         Route("/v1/tasks", tasks_list),
         Route("/v1/tasks/{name}", task_item, methods=["GET", "PUT", "DELETE"]),
         Route("/v1/tasks/{name}/run", abortable(task_run), methods=["POST"]),
