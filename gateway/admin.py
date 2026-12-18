@@ -189,6 +189,7 @@ async def account(request, acc, j):
     if request.method == "DELETE":
         G.Web.forget_account(name)
         G.W.forget_account(name)
+        G.Ag.forget_account(name)
         G.Tk.forget_account(name)
         A.delete(name)
         shutil.rmtree(G.TASKS / name, ignore_errors=True)

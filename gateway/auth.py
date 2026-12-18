@@ -46,6 +46,8 @@ async def login(request):
     if j.get("key"):
         key = str(j["key"])
         acc = {"name": "admin", "role": "admin"} if G.is_master(key) else A.lookup(key)
+        if acc and acc.get("only_agent"):
+            return G._err(403, "this key is for a program that talks to one agent; it cannot sign in", "forbidden")
         return session_response(request, acc["name"], {"name": acc["name"], "role": acc["role"]}) if acc else G._err(401, "unknown key", "auth")
     name, pw = str(j.get("name", "")).strip().lower(), str(j.get("password", ""))
     recent = [t for t in failures.get(name, []) if t > time.time() - 300]

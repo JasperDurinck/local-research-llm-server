@@ -678,6 +678,8 @@ def _authorized(request):
     acc = _account(request)
     if acc and acc["role"] == "admin" and request.headers.get("x-llm-view") == "user":
         acc = {**acc, "role": "user", "viewing": True, "tier": None, "limits": {}}      # an admin looking at what normal users get; can only take rights away
+    if acc and acc.get("only_agent") and (request.method, request.url.path) not in (("POST", "/v1/chat/completions"), ("GET", "/v1/models")):
+        acc = None                                 # a key of one agent opens nothing else
     request.state.acc = acc
     return acc
 
@@ -1067,6 +1069,9 @@ async def _agent(acc, path, body, names, want, keep, client_id=None, priority=1,
                         return await P.ask_agent(acc, c["arguments"], chain, client_id, priority)
                     return await T.run(c["name"], c["arguments"], extra)
                 results = await asyncio.gather(*(one(c) for c in calls))
+                if acc.get("agent"):
+                    for c, r in zip(calls, results):
+                        Ag.called(acc, c["name"], r)
                 had.update({(c["name"], c["arguments"]): r for c, r in zip(calls, results) if not (isinstance(r, dict) and "result_again" in r)})
                 msg = {"role": "assistant", "content": text, "tool_calls": [
                     {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["arguments"]}} for c in calls]}
@@ -1212,6 +1217,12 @@ async def proxy(request):
         if "priority" in j:
             prio = _priority(request, j)
             body = json.dumps(j).encode()
+        if path == "/v1/chat/completions" and ("agent" in j or acc.get("only_agent")):
+            try:
+                acc = Ag.enter(acc, j)
+            except ValueError as ex:
+                return _err(400, str(ex), "bad_request")
+            body = json.dumps(j).encode()
         if path == "/v1/chat/completions" and ("profile" in j or "think" in j or "guard" in j or "project" in j or "files" in j):
             try:
                 P.expand(acc, j)
@@ -1226,6 +1237,8 @@ async def proxy(request):
             body = json.dumps(j).encode()
     except Exception:
         pass
+    if acc.get("only_agent") and not acc.get("agent"):
+        return _err(400, "the body must be a chat request", "bad_request")
     # unknown names (e.g. "gpt-4o") mean: the loaded or default model (for non-admins: an allowed one)
     want, e = _pick(acc, j.get("model") if isinstance(j, dict) else None)
     if e:
@@ -1814,7 +1827,7 @@ async def healthz(request):
                          "loaded": [m["model"] for m in s["loaded"]]})
 
 
-PAGES = {"", "login", "chat", "tools", "api", "projects", "models", "usage", "status", "settings", "console", "bookings", "data"}
+PAGES = {"", "login", "chat", "agents", "tools", "api", "projects", "models", "usage", "status", "settings", "console", "bookings", "data"}
 
 
 async def page(request):
@@ -1847,6 +1860,7 @@ async def lifespan(app):
     A.db()
     A.registration_token()
     W.init()
+    Ag.init()
     Web.init()
     B.init()
     Tk.init()
@@ -1872,6 +1886,7 @@ import auth as Auth
 import context as Ctx
 import compact as Cmp
 import workspaces as W
+import agents as Ag                     # the model with instructions, tools, notes and people
 import webchats as Web                   # conversations of the page: shared, archived
 import hub as H
 import resources as R
@@ -1888,7 +1903,7 @@ app = Starlette(
         Route("/admin/unload", admin_unload, methods=["POST"]), Route("/admin/keepalive", admin_keepalive, methods=["POST"]),
         Route("/admin/cancel", cancel, methods=["POST"]),
         Route("/v1/cancel", cancel, methods=["POST"]),
-        Route("/v1/tools", tools_list), *P.routes, Route("/v1/tools/{name}", tool_call, methods=["POST"]), *Adm.routes, *Auth.routes, *Ctx.routes, *Cmp.routes, *W.routes, *B.routes,
+        Route("/v1/tools", tools_list), *P.routes, Route("/v1/tools/{name}", tool_call, methods=["POST"]), *Adm.routes, *Auth.routes, *Ctx.routes, *Cmp.routes, *W.routes, *Ag.routes, *B.routes,
         Route("/v1/chats", chats, methods=["GET", "POST"]),
         Route("/v1/chats/{cid}", chat_item, methods=["GET", "PATCH", "DELETE"]),
         Route("/v1/chats/{cid}/{action}", abortable(chat_action), methods=["POST"]),

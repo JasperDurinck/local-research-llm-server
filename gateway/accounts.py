@@ -83,6 +83,8 @@ def db():
         for col in ("pw_hash TEXT", "email TEXT", "sso_sub TEXT", "limits TEXT", "tier TEXT", "pending INTEGER NOT NULL DEFAULT 0", "self_limit INTEGER"):
             if col.split()[0] not in have:
                 _db.execute(f"ALTER TABLE accounts ADD COLUMN {col}")
+        if "agent" not in {r["name"] for r in _db.execute("PRAGMA table_info(keys)")}:
+            _db.execute("ALTER TABLE keys ADD COLUMN agent TEXT")
         _db.execute("CREATE UNIQUE INDEX IF NOT EXISTS accounts_sso ON accounts(sso_sub)")
         if "pw_hash" not in have:                   # keys used to be one per account, in accounts.key_hash
             for r in _db.execute("SELECT name, key_hash, created FROM accounts").fetchall():
@@ -276,8 +278,9 @@ def account(name):
 
 def lookup(key):
     """The account of an API key, or None. Disabled accounts are refused."""
-    r = db().execute("SELECT account FROM keys WHERE hash=?", (_hash(key),)).fetchone() if key else None
-    return _acc(r["account"]) if r else None
+    r = db().execute("SELECT account, agent FROM keys WHERE hash=?", (_hash(key),)).fetchone() if key else None
+    acc = _acc(r["account"]) if r else None
+    return {**acc, "role": "user", "only_agent": r["agent"]} if acc and r["agent"] else acc      # a key of one agent: never an admin, see app._authorized
 
 
 def touch(name, key=None):
@@ -286,14 +289,19 @@ def touch(name, key=None):
         db().execute("UPDATE keys SET last_used=? WHERE hash=?", (time.time(), _hash(key)))
 
 
-def key_create(name, label="key"):
-    key = "llm_" + secrets.token_urlsafe(32)
-    db().execute("INSERT INTO keys(hash, id, account, label, created) VALUES(?,?,?,?,?)", (_hash(key), secrets.token_hex(4), name, label, time.time()))
+def key_create(name, label="key", agent=None):
+    """agent: the key can only talk to this agent (agents.py)."""
+    key = ("llma_" if agent else "llm_") + secrets.token_urlsafe(32)
+    db().execute("INSERT INTO keys(hash, id, account, label, created, agent) VALUES(?,?,?,?,?,?)", (_hash(key), secrets.token_hex(4), name, label, time.time(), agent))
     return key
 
 
+def agent_keys(aid):
+    return [dict(r) for r in db().execute("SELECT id, account, label, created, last_used FROM keys WHERE agent=? ORDER BY created", (aid,))]
+
+
 def key_list(name):
-    return [dict(r) for r in db().execute("SELECT id, label, created, last_used FROM keys WHERE account=? ORDER BY created", (name,))]
+    return [dict(r) for r in db().execute("SELECT id, label, created, last_used FROM keys WHERE account=? AND agent IS NULL ORDER BY created", (name,))]
 
 
 def key_delete(name, kid):

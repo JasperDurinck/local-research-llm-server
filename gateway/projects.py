@@ -58,11 +58,14 @@ class Chain:
 
 
 def agents_of(acc, chain=None):
-    return {n: d for n, d in visible(acc["name"], "profile").items() if d.get("agent") and (chain is None or n not in chain.path)}
+    both = {**G.Ag.askable(acc["name"]), **visible(acc["name"], "profile")}
+    return {n: d for n, d in both.items() if (d.get("agent") or d.get("id")) and (chain is None or n not in chain.path)}
 
 
 def agent_tool(acc, chain=None):
     """The tool ask_agent, if this account has agents and may still go deeper."""
+    if acc.get("agent"):
+        return {}
     chain = chain or Chain(acc)
     ag = agents_of(acc, chain)
     if not ag or len(chain.path) >= chain.depth:
@@ -89,7 +92,11 @@ async def ask_agent(acc, args, chain, client_id, priority):
     chain.shared["calls"] += 1
     sub = chain.below(name)
     try:
-        j = expand(acc, {"profile": name, "messages": [{"role": "user", "content": text}]})
+        aid, ms = agents_of(acc)[name].get("id"), [{"role": "user", "content": text}]
+        if aid:
+            acc = G.Ag.enter(acc, j := {"agent": aid, "messages": ms})
+        else:
+            j = expand(acc, {"profile": name, "messages": ms})
         names = G._tool_names(j.pop("use_tools", None), j["messages"], acc)
         want, e = G._pick(acc, j.get("model"))
         if e:
@@ -107,6 +114,8 @@ async def ask_agent(acc, args, chain, client_id, priority):
 
 
 def custom_tools(acc):
+    if acc.get("agent"):                       # working as an agent: its tools, not those of the account
+        return G.Ag.tools_of(acc)
     hosts = None if G._admin(acc) else A.settings()["tool_hosts"]
     own_ok = G.Pol.of(acc)["own_tools"]
     out = {}
@@ -302,10 +311,13 @@ MAX_WAIT_FOR_IDLE_S = 600         # a job starts anyway after waiting this long 
 
 
 def prepare(acc, req):
-    """Validate a job's chat request. Returns (body, tool names, model or None, keep-alive); raises ValueError."""
+    """Validate a job's chat request. Returns (account, body, tool names, model or None, keep-alive); raises ValueError.
+    The account is the same one, working as an agent if the request names one."""
     if not isinstance(req, dict):
         raise ValueError('"request" must be a chat request: {"messages": [...], ...}')
-    j = expand(acc, json.loads(json.dumps(req)))
+    j = json.loads(json.dumps(req))
+    acc = G.Ag.enter(acc, j)
+    j = expand(acc, j)
     for k in ("stream", "stream_options"):
         j.pop(k, None)
     spec, keep = j.pop("use_tools", None), j.pop("keep_alive", None)
@@ -322,7 +334,7 @@ def prepare(acc, req):
     want, e = G._pick(acc, j.get("model"))
     if e:
         raise ValueError(json.loads(e.body)["error"]["message"])
-    return j, names, want, G._keep_cap(acc, keep)
+    return acc, j, names, want, G._keep_cap(acc, keep)
 
 
 async def run_job(job):
@@ -330,7 +342,7 @@ async def run_job(job):
     if acc is None:
         return A.job_finish(job["id"], "failed", error="the account is disabled or deleted")
     try:
-        body, names, want, keep = prepare(acc, job["request"])
+        acc, body, names, want, keep = prepare(acc, job["request"])
         r, e = await G._agent_collect(G._agent(acc, "/v1/jobs", body, names, want, keep, "job:" + job["id"]))
     except ValueError as ex:
         return A.job_finish(job["id"], "failed", error=str(ex))
@@ -377,6 +389,7 @@ async def worker():
                 except asyncio.TimeoutError:
                     A.jobs_prune()
                     A.log_prune()
+                    G.Ag.prune()
                 continue
             if not may_run():
                 await asyncio.sleep(5)
@@ -445,7 +458,7 @@ async def job(request):
     return JSONResponse(d) if d else G._err(404, f"no job {jid!r}", "not_found")
 
 
-GUIDES = {"": "API_HANDOFF.md", "tasks": "docs/TASKS.md", "tools": "docs/TOOLS.md"}
+GUIDES = {"": "API_HANDOFF.md", "tasks": "docs/TASKS.md", "tools": "docs/TOOLS.md", "agents": "docs/AGENTS.md"}
 
 
 async def help_(request):
