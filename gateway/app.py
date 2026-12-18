@@ -117,26 +117,30 @@ def _core_groups():
     return R.groups(C.cores(_config()["CORES"]), int(_config()["THREADS"]))
 
 
-def _group(inst):
-    if _device(_base(inst)) != "cpu":
-        return _device(_base(inst))
+def _cores_of(inst):
+    """The cores a running copy really has."""
     try:
-        return int((RUNM / f"{inst}.group").read_text())
+        return C.cores((RUNM / f"{inst}.cores").read_text().strip())
     except (OSError, ValueError):
-        return 0
+        return C.cores(_config()["CORES"])
+
+
+def _group_map():
+    return R.overlap_groups({i: _cores_of(i) for i in _loaded() if _device(_base(i)) == "cpu"})
 
 
 def _free_group(model):
-    """A core set no model uses, or None. On a GPU copies share the card."""
+    """A core set no running copy touches, or None. On a GPU copies share the card."""
     if _device(model) != "cpu":
         return _device(model)
-    return R.free_group(len(_core_groups()), {_group(i) for i in _loaded()})
+    return R.free_group(_core_groups(), [_cores_of(i) for i in _loaded() if _device(_base(i)) == "cpu"])
 
 
 def _instances(model):
     """For the scheduler. A model that is not running (any more) counts as one copy, so the request goes on and gets a clear error."""
     ins = [i for i in _copies(model) if backends.get(i, {}).get("up")] if model != FAKE else []
-    return [{"id": i, "slots": _slots(i), "group": _group(i)} for i in ins or [model]]
+    gs = _group_map() if _device(model) == "cpu" else {}
+    return [{"id": i, "slots": _slots(i), "group": gs.get(i, 0) if _device(model) == "cpu" else _device(model)} for i in ins or [model]]
 
 
 def _inst_busy(inst):
@@ -368,7 +372,7 @@ async def _launch(inst):
     gs, g = _core_groups(), _free_group(_base(inst))
     i = g if isinstance(g, int) else 0
     polite = P.in_hours(_config().get("POLITE_HOURS", ""), time.localtime().tm_hour)
-    return await _run("backend.sh", inst, env={"LLM_CORES": ",".join(map(str, gs[i])), "LLM_GROUP": str(i), "LLM_NEED_KB": str(_need_bytes(_base(inst)) // 1024),
+    return await _run("backend.sh", inst, env={"LLM_CORES": ",".join(map(str, gs[i])), "LLM_NEED_KB": str(_need_bytes(_base(inst)) // 1024),
                                                "BACKGROUND_NOW": "1" if polite and _config().get("BACKGROUND") == "1" else "0"})
 
 

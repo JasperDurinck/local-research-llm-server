@@ -38,9 +38,27 @@ def groups(cores, threads):
     return [cores[i * threads:(i + 1) * threads] for i in range(n)] if n > 1 else [cores]
 
 
-def free_group(n, used):
-    """The lowest unused core set, or None."""
-    return next((g for g in range(n) if g not in used), None)
+def free_group(sets, used):
+    """The first core set that shares no core with the running copies (used: their core lists), or None."""
+    taken = {c for u in used for c in u}
+    return next((i for i, s in enumerate(sets) if not taken & set(s)), None)
+
+
+def overlap_groups(used):
+    """{copy: group}: copies that share a core, also through others, are in one group and take turns. After a change of the settings
+    a running copy keeps its old cores, so this looks at what each really has."""
+    out, left = {}, {k: set(v) for k, v in used.items()}
+    while left:
+        k, cores = left.popitem()
+        names, grown = [k], True
+        while grown:
+            hit = [n for n, c in left.items() if c & cores]
+            grown = bool(hit)
+            for n in hit:
+                cores |= left.pop(n)
+                names.append(n)
+        out.update({n: min(cores, default=0) for n in names})
+    return out
 
 
 def to_free(avail, leave, loaded, emergency):

@@ -13,7 +13,7 @@ stop_one() {
     kill -0 "$pid" 2>/dev/null && kill -9 "$pid"
     echo "llama-server $n stopped"
   fi
-  rm -f "$RUNM/$n.pid" "$RUNM/$n.port" "$RUNM/$n.slots" "$RUNM/$n.group"
+  rm -f "$RUNM/$n.pid" "$RUNM/$n.port" "$RUNM/$n.slots" "$RUNM/$n.group" "$RUNM/$n.cores"
 }
 case "${1:-}" in
   ""|all) n=0

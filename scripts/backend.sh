@@ -58,7 +58,7 @@ setsid nohup "${prio[@]}" nice -n "${NICE:-0}" taskset -c "$CORES" "$server" \
   --jinja --metrics --no-webui \
   --cache-ram "${CACHE_RAM_MB:-1024}" $DEV_ARGS $EXTRA_ARGS $MODEL_ARGS > "$log" 2>&1 < /dev/null &
 pid=$!
-echo "$pid" > "$RUNM/$inst.pid"; echo "$port" > "$RUNM/$inst.port"; echo "$PARALLEL" > "$RUNM/$inst.slots"; echo "${LLM_GROUP:-0}" > "$RUNM/$inst.group"
+echo "$pid" > "$RUNM/$inst.pid"; echo "$port" > "$RUNM/$inst.port"; echo "$PARALLEL" > "$RUNM/$inst.slots"; echo "$CORES" > "$RUNM/$inst.cores"
 setsid nohup "$ROOT/scripts/memguard.sh" "$MEM_CAP_GB" "$ROOT/logs/memguard.log" >/dev/null 2>&1 < /dev/null &
 
 LOAD_TIMEOUT_S=${LOAD_TIMEOUT_S:-360}
