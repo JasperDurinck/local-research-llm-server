@@ -1,6 +1,6 @@
 """Admin endpoints: accounts, access settings, machine settings, models, request log, usage, manifest. And the parts every
 account may see about itself: /v1/me, /v1/usage, /v1/requests, /v1/queue."""
-import asyncio, shutil, time, tomllib
+import asyncio, re, shutil, time, tomllib
 
 from starlette.responses import JSONResponse, PlainTextResponse
 from starlette.routing import Route
@@ -210,7 +210,83 @@ async def manifest(request, acc, j):
     return {"dry_run": dry, "changes": ch, "to_download": M.to_download(d)}
 
 
+# ---------- saved configurations and scripts (for the console) ----------
+KEEP_AUTO = 20
+
+
+def _name(n):
+    if not isinstance(n, str) or not re.fullmatch(r"[A-Za-z0-9][\w .-]{0,63}", n):
+        raise ValueError("a name has 1 to 64 characters: letters, digits, space, _ . -")
+    return n
+
+
+@handler
+async def configs(request, acc, j):
+    """GET: saved configurations. POST {"name", "note"?} or {"auto": true}: save the present setup (no secrets, no chats)."""
+    if request.method == "GET":
+        return {"configs": sorted(({"name": n, **{k: v for k, v in c.items() if k != "toml"}} for n, c in A.items("admin", "config").items()), key=lambda c: -c["t"])}
+    auto = j.get("auto") is True
+    t = time.time()
+    name = f"auto {time.strftime('%Y-%m-%d %H.%M.%S', time.localtime(t))}.{int(t * 1000) % 1000:03}" if auto else _name(j.get("name"))
+    if not auto and name in A.items("admin", "config") and j.get("replace") is not True:
+        raise ValueError(f"a configuration named {name} exists already; add \"replace\": true to overwrite it")
+    A.item_put("admin", "config", name, {"toml": M.dumps(M.export()[0]), "note": str(j.get("note") or "")[:200], "by": acc["name"], "t": t, "auto": auto})
+    old = sorted((c["t"], n) for n, c in A.items("admin", "config").items() if c.get("auto"))
+    for _, n in old[:-KEEP_AUTO]:
+        A.item_delete("admin", "config", n)
+    return {"name": name}
+
+
+@handler
+async def config(request, acc, j):
+    """GET: as TOML. DELETE. POST .../restore {"dry_run": true | false}: put the setup back; accounts and tools are never removed."""
+    n = request.path_params["name"]
+    c = A.items("admin", "config").get(n)
+    if c is None:
+        return G._err(404, f"no configuration {n!r}", "not_found")
+    if request.method == "GET":
+        return PlainTextResponse(c["toml"])
+    if request.method == "DELETE":
+        A.item_delete("admin", "config", n)
+        return {"deleted": n}
+    dry = j.get("dry_run", True) is not False
+    d = tomllib.loads(c["toml"])
+    return {"dry_run": dry, "changes": M.apply(d, dry=dry, exact=True), "to_download": M.to_download(d)}
+
+
+@handler
+async def scripts(request, acc, j):
+    """Calls saved in the console, per admin: GET, PUT {"text"}, DELETE."""
+    n = request.path_params.get("name")
+    if n is None:
+        return {"scripts": [{"name": k, **v} for k, v in A.items(acc["name"], "script").items()]}
+    if request.method == "DELETE":
+        return {"deleted": A.item_delete(acc["name"], "script", n)}
+    if not isinstance(j.get("text"), str) or len(j["text"]) > 200_000:
+        raise ValueError('"text" must be a text of at most 200000 characters')
+    A.item_put(acc["name"], "script", _name(n), {"text": j["text"], "t": time.time()})
+    return {"saved": n}
+
+
+@handler
+async def help_(request, acc, j):
+    """The admin guide. ?setup=1 adds the present setup, for an assistant that has no access: without account names or secrets."""
+    t = (C.ROOT / "ADMIN_API.md").read_text()
+    if request.query_params.get("setup") == "1":
+        d = M.export()[0]
+        d["accounts"], d["sso"] = [], {k: v for k, v in d["sso"].items() if k in ("enabled", "create_accounts")}
+        d["tools"] = [{"name": x["name"], "description": x["description"]} for x in d["tools"]]
+        d["profiles"] = [{"name": x["name"]} for x in d["profiles"]]
+        d["access"] = {k: v for k, v in d["access"].items() if k not in ("tool_hosts", "guard")}
+        keys = "\n".join(f"- `{k}` ({s[1]}): {s[2]}. Now: {C.config().get(k, '') or 'empty'}. Applies: {'at the next load' if s[3] == 'load' else 'at once'}" for k, s in C.SETTINGS.items())
+        t += f"\n## Machine settings\n\nThis machine has {C.CPUS} cores and {C.ram_gb():.0f} GB of memory.\n\n{keys}\n\n## Present setup\n\n```toml\n{M.dumps(d)}```\n"
+    return PlainTextResponse(t, media_type="text/markdown; charset=utf-8")
+
+
 routes = [
+    Route("/admin/configs", configs, methods=["GET", "POST"]), Route("/admin/configs/{name}", config, methods=["GET", "DELETE"]),
+    Route("/admin/configs/{name}/restore", config, methods=["POST"]), Route("/admin/scripts", scripts),
+    Route("/admin/scripts/{name}", scripts, methods=["PUT", "DELETE"]), Route("/admin/help", help_),
     Route("/v1/me", me), Route("/v1/me/rotate", me_rotate, methods=["POST"]), Route("/v1/usage", my_usage), Route("/v1/queue", queue),
     Route("/v1/requests", my_requests), Route("/v1/requests/{rid:int}", my_request),
     Route("/admin/accounts", accounts, methods=["GET", "POST"]), Route("/admin/accounts/{name}", account, methods=["PATCH", "DELETE"]),

@@ -64,12 +64,13 @@ def dumps(d):
     return "\n".join(out) + "\n"
 
 
-def apply(d, dry=False):
-    """Check everything first, then apply. Returns the list of changes. Raises ValueError and then changes nothing."""
+def apply(d, dry=False, exact=False):
+    """exact: also put settings that the manifest does not mention back to their defaults (for restoring a saved setup).
+    Check everything first, then apply. Returns the list of changes. Raises ValueError and then changes nothing."""
     if not isinstance(d, dict) or d.get("version") != 1 or set(d) - SECTIONS:
         raise ValueError(f"not a version 1 manifest with the sections {', '.join(sorted(SECTIONS - {'version'}))}")
     changes, todo = [], []
-    cat = C.models()
+    cat, over = C.models(), C.overrides()
     for m in d.get("models", []):
         m = dict(m); n = m.pop("name", "")
         if set(m) - set(ENTRY):
@@ -80,6 +81,8 @@ def apply(d, dry=False):
             changes.append(f"add model {n}"); todo.append(lambda n=n, m=m: C.add_model(n, {**m, "added": True}))
         else:
             new = {k: m[k] for k in C.MODEL_FIELDS if k in m and m[k] != cat[n].get(k)}
+            if exact:
+                new.update({k: None for k in C.MODEL_FIELDS if k not in m and k in over["models"].get(n, {})})
             if new:
                 C.check_model(new)
                 changes.append(f"model {n}: {new}"); todo.append(lambda n=n, new=new: C.set_model(n, new))
@@ -89,12 +92,23 @@ def apply(d, dry=False):
         if str(v) != cur.get(k):
             cfg[k] = v
             changes.append(f"setting {k}: {cur.get(k)} -> {v}")
+    if exact:
+        for k in set(over["config"]) - set(d.get("config", {})):
+            cfg[k] = None
+            changes.append(f"setting {k}: back to the default")
+        named = {m.get("name") for m in d.get("models", [])}
+        for n, o in over["models"].items():
+            if n not in named and (new := {k: None for k in C.MODEL_FIELDS if k in o}):
+                changes.append(f"model {n}: back to the defaults"); todo.append(lambda n=n, new=new: C.set_model(n, new))
     todo.append(lambda: C.set_config(cfg))
     st, old = {**d.get("access", {})}, A.settings()
     if "sso" in st:
         raise ValueError("access: sso has its own section")
     if "sso" in d:
-        st["sso"] = d["sso"]
+        st["sso"] = dict(d["sso"])
+        now = old["sso"].get("client_secret", "")
+        if now and not now.startswith("env:") and _unset(st["sso"].get("client_secret")):
+            st["sso"]["client_secret"] = now          # an export has "env:..." in its place; keep the stored one
     st = A.check_settings(st, cat)
     for k, v in st.items():
         if v != old.get(k):
@@ -118,6 +132,9 @@ def apply(d, dry=False):
         for x in d.get(kind + "s", []):
             x = dict(x); n = x.pop("name", "")
             x = check(n, x)
+            for h, v in (x.get("headers") or {}).items() if kind == "tool" else ():
+                if _unset(v) and (stored.get(n) or {}).get("headers", {}).get(h):
+                    x["headers"][h] = stored[n]["headers"][h]
             if stored.get(n) != x:
                 changes.append(f"{kind} {n}"); todo.append(lambda kind=kind, n=n, x=x: A.item_put("admin", kind, n, x))
     missing = sorted(set(re.findall(r'"env:(\w+)"', json.dumps(d))) - {k for k in C.env() if C.env()[k]})
@@ -125,6 +142,10 @@ def apply(d, dry=False):
         for f in todo:
             f()
     return changes + [f"MISSING in .env: {k}" for k in missing]
+
+
+def _unset(v):
+    return isinstance(v, str) and v.startswith("env:") and not C.env().get(v[4:])
 
 
 def to_download(d):

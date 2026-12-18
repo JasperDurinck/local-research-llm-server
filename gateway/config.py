@@ -197,8 +197,9 @@ def set_model(name, changes):
     if name not in models():
         raise ValueError(f"unknown model {name!r}")
     m = d["models"].setdefault(name, {})
+    base = tomllib.loads((ROOT / "models.toml").read_text()).get(name, {})
     for k, v in check_model(changes).items():
-        if v is None:
+        if v is None or k in base and base[k] == v:
             m.pop(k, None)
         else:
             m[k] = v

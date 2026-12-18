@@ -1,0 +1,54 @@
+"""Admin console: the two parsers agree, saved configurations restore exactly, nothing secret leaks. tests/test_console.py"""
+import asyncio, json, subprocess, sys
+from harness import *
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "client"))
+import llmctl
+
+GOOD = r'''# a comment
+GET /admin/state
+PUT /admin/machine {"THREADS": 4, "JOB_HOURS": "22-6"}
+
+```
+post /admin/load {
+  "model": "lfm2.5-8b-a1b"
+}
+DELETE /admin/models/x/download
+```
+$ curl -s http://localhost:8080/admin/usage?by=account -H "Authorization: Bearer $KEY"
+curl -X PATCH "http://127.0.0.1:8080/admin/accounts/ann" \
+  -H 'Content-Type: application/json' \
+  -d '{"note": "it'\''s \"me\"", "disabled": false}'
+curl localhost:8080/v1/cancel -d '{
+  "all": true
+}'
+PUT /admin/settings []'''
+BAD = ["FETCH /admin/state", "GET http://evil.com//x", "GET /etc/passwd", "GET /admin/../x", "PUT /admin/machine {\"a\": }", "PUT /admin/machine {\"a\": 1\nGET /admin/state", "curl -d '{\"a\": 1", "curl /admin/load -d @file", "curl -X FOO /admin/state", "rm -rf /"]
+
+
+async def main():
+    a = llmctl.parse(GOOD); ok([(m, p) for m, p, _ in a] == [("GET", "/admin/state"), ("PUT", "/admin/machine"), ("POST", "/admin/load"), ("DELETE", "/admin/models/x/download"), ("GET", "/admin/usage?by=account"), ("PATCH", "/admin/accounts/ann"), ("POST", "/v1/cancel"), ("PUT", "/admin/settings")]
+                                and a[5][2] == {"note": "it's \"me\"", "disabled": False} and a[2][2] == {"model": "lfm2.5-8b-a1b"}, "calls and curl commands are read", a)
+    for b in BAD:
+        try: llmctl.parse(b); ok(False, f"accepted {b!r}")
+        except ValueError as e: ok("line" in str(e), f"refused: {b.splitlines()[0]}")
+    js = (ROOT / "web/console.js").read_text().split("(async()=>{const me")[0] + "\nconst [g,bad]=JSON.parse(require('fs').readFileSync(0));console.log(JSON.stringify([parseCalls(g).map(c=>[c.m,c.p,c.b??null]),bad.map(b=>{try{parseCalls(b);return 'ok'}catch(e){return 'error'}})]))"
+    r = json.loads(subprocess.run(["node", "-e", js], input=json.dumps([GOOD, BAD]), capture_output=True, text=True, check=True).stdout); ok(r[0] == [list(x) for x in a] and set(r[1]) == {"error"}, "the page reads them exactly like the command line", r)
+
+    async with server() as call:
+        s, r = await call("POST", "/v1/register", {"name": "ann", "token": A.registration_token()}, None); K = r["key"]
+        ok([(await call(m, p, None if m == "GET" else {}, K))[0] for m, p in (("GET", "/admin/configs"), ("POST", "/admin/configs"), ("GET", "/admin/scripts"), ("GET", "/admin/help"), ("POST", "/admin/configs/x/restore"))] == [403] * 5, "only for admins")
+        await call("PUT", "/admin/machine", {"THREADS": 2}); await call("PATCH", f"/admin/models/{MODEL}", {"parallel": 3}); await call("PUT", "/admin/settings", {"max_requests": 7, "tool_hosts": ["10.0.0.5:99"], "guard": {"words_input": ["hidden word"]}, "sso": {"client_secret": "topsecret", "issuer": "https://idp.test"}})
+        s, r = await call("POST", "/admin/configs", {"name": "night"}); ok(s == 200, "saved", r); s, r = await call("POST", "/admin/configs", {"name": "night"}); ok(s == 409, "not overwritten by accident"); s, toml = await call("GET", "/admin/configs/night"); ok("topsecret" not in toml, "without secrets")
+        s, r = await call("POST", "/admin/configs/night/restore", {}); ok(r["changes"] == [] or all("MISSING" in c for c in r["changes"]), "restoring at once changes nothing", r)
+        await call("PUT", "/admin/machine", {"THREADS": 3, "NICE": 10}); await call("PATCH", f"/admin/models/{MODEL}", {"parallel": 1, "ctx_per_slot": 4096}); await call("PATCH", "/admin/models/qwen3.5-4b", {"parallel": 1}); await call("PUT", "/admin/settings", {"max_requests": 1, "guard": {}})
+        s, r = await call("POST", "/admin/configs/night/restore", {"dry_run": True}); ok(len(r["changes"]) >= 6 and C.config()["THREADS"] == "3", "compare shows it and changes nothing", r); s, r = await call("POST", "/admin/configs/night/restore", {"dry_run": False})
+        st = A.settings(); ok(C.config()["THREADS"] == "2" and C.config()["NICE"] == "0" and C.models()[MODEL]["parallel"] == 3 and "ctx_per_slot" not in C.overrides()["models"][MODEL] and "qwen3.5-4b" not in C.overrides()["models"] and st["max_requests"] == 7 and st["guard"] == {"words_input": ["hidden word"]}, "restored exactly, with later changes undone", C.overrides(), st)
+        ok(st["sso"]["client_secret"] == "topsecret", "a stored secret survives restoring"); ok(A.get("ann") is not None, "accounts stay")
+        for _ in range(23): await call("POST", "/admin/configs", {"auto": True})
+        s, r = await call("GET", "/admin/configs"); ok(len([c for c in r["configs"] if c["auto"]]) == 20 and any(c["name"] == "night" for c in r["configs"]), "20 automatic ones are kept, named ones always", len(r["configs"]))
+        s, t = await call("GET", "/admin/help?setup=1"); ok(all(x not in t for x in ("topsecret", '"ann"', "10.0.0.5", "hidden word", "idp.test")) and "THREADS" in t and "/admin/machine" in t and "parallel = 3" in t, "the text for an assistant has the settings but nothing private", t[-900:])
+        s, r = await call("PUT", "/admin/scripts/my calls", {"text": "GET /admin/state"}); s, r = await call("GET", "/admin/scripts"); ok(r["scripts"][0]["text"] == "GET /admin/state", "calls can be saved"); s, r = await call("PUT", "/admin/scripts/a%2Fb", {"text": "x"}); ok(s >= 400, "bad name refused")
+        doc = (ROOT / "ADMIN_API.md").read_text(); paths = {r.path for r in G.app.routes}; import re
+        miss = [p for p in set(re.findall(r"`(?:GET|POST|PUT|PATCH|DELETE) (/[^ `?]+)", doc)) if p not in paths]; ok(not miss, "every call in the guide exists", miss)
+asyncio.run(main()); done()

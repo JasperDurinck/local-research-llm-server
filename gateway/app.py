@@ -1781,7 +1781,7 @@ async def healthz(request):
                          "loaded": [m["model"] for m in s["loaded"]]})
 
 
-PAGES = {"", "login", "chat", "projects", "models", "usage", "status", "settings"}
+PAGES = {"", "login", "chat", "projects", "models", "usage", "status", "settings", "console"}
 
 
 async def page(request):
