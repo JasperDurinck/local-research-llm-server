@@ -13,6 +13,8 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 
+import config as C
+
 TOOLS = {}                       # name -> dict(name, set, description, params, required, keywords, fn, host)
 MAX_RESULT = 2500                # characters returned to the model: every token costs reading time
 UA = {"User-Agent": "local-llm-tools/1.0"}
@@ -521,6 +523,8 @@ def check_http_tool(name, d, hosts):
     h = d.get("headers") or {}
     if not isinstance(h, dict) or not all(isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9-]+", k) and v.isprintable() and v.isascii() for k, v in h.items()):
         raise ValueError('"headers" must map header names to strings')
+    if hosts is not None and any(v.startswith("env:") for v in h.values()):
+        raise ValueError("only the admin can use secrets from .env")
     t = d.get("timeout", 15)
     if isinstance(t, bool) or not isinstance(t, (int, float)) or not 1 <= t <= 60:
         raise ValueError('"timeout" must be 1 to 60 seconds')
@@ -545,7 +549,7 @@ def http_tool(name, d):
         url = re.sub(r"\{(\w+)\}", fill, d["url"])
         kw = {"params": args} if d["method"] in ("GET", "DELETE") else {"json": args}
         try:                                  # no redirects and no proxy settings: only the registered host is contacted
-            async with httpx.AsyncClient(timeout=d.get("timeout", 15), headers={**UA, **(d.get("headers") or {})}, trust_env=False) as c:
+            async with httpx.AsyncClient(timeout=d.get("timeout", 15), headers={**UA, **{k: C.secret(v) for k, v in (d.get("headers") or {}).items()}}, trust_env=False) as c:
                 async with c.stream(d["method"], url, **kw) as r:
                     data = b""
                     async for chunk in r.aiter_bytes():

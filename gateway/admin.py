@@ -1,0 +1,220 @@
+"""Admin endpoints: accounts, access settings, machine settings, models, request log, usage, manifest. And the parts every
+account may see about itself: /v1/me, /v1/usage, /v1/requests, /v1/queue."""
+import asyncio, shutil, time, tomllib
+
+from starlette.responses import JSONResponse, PlainTextResponse
+from starlette.routing import Route
+
+import accounts as A
+import app as G
+import config as C
+import hub
+import manifest as M
+
+
+def handler(fn=None, *, admin=True):
+    """Authorisation and errors in one place: ValueError -> 400. fn(request, account, json body)."""
+    def deco(fn):
+        async def h(request):
+            acc = G._authorized(request)
+            if not acc:
+                return G._err(401, "invalid or missing API key", "auth")
+            if admin and not G._admin(acc):
+                return G._err(403, "admin only", "forbidden")
+            j = None
+            if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+                j = await G._json(request)
+                if not isinstance(j, dict):
+                    return G._err(400, "the body must be a JSON object", "bad_request")
+            try:
+                r = await fn(request, acc, j)
+            except ValueError as e:
+                return G._err(409 if "exists" in str(e) else 400, str(e), "bad_request")
+            return r if hasattr(r, "status_code") else JSONResponse(r)
+        return h
+    return deco(fn) if fn else deco
+
+
+# ---------- about me ----------
+@handler(admin=False)
+async def me(request, acc, j):
+    s, lim = A.settings(), acc.get("limits") or {}
+    a = A.get(acc["name"]) or {}
+    cap = G.token_cap(acc)
+    return {"name": acc["name"], "role": acc["role"], "email": a.get("email"), "models": G._allowed(acc), "built_in_admin": acc["name"] == "admin",
+            "has_password": A.has_password(acc["name"]), "prompts_are_logged": s["log_content"],
+            "limits": {"max_requests": None if G._admin(acc) else lim.get("max_requests") or s["max_requests"], "tokens_per_day": cap or None,
+                       "tokens_today": A.tokens_today(acc["name"]), "max_keep_alive_min": None if G._admin(acc) else s["max_keep_alive_min"]}}
+
+
+@handler(admin=False)
+async def me_rotate(request, acc, j):
+    if acc["name"] == "admin":
+        raise ValueError("the master key is set on the server (.env or the key file)")
+    return {"name": acc["name"], "key": A.rotate(acc["name"])}
+
+
+def _days(request):
+    return max(1.0, min(3650.0, float(request.query_params.get("days", 30))))
+
+
+@handler(admin=False)
+async def my_usage(request, acc, j):
+    d = _days(request)
+    return {"days": d, "by_day": A.usage("day", d, acc["name"]), "by_model": A.usage("model", d, acc["name"]), "by_path": A.usage("path", d, acc["name"])}
+
+
+def _log(request, account):
+    q = request.query_params
+    return {"requests": A.log_list(account, int(q.get("limit", 100)), int(q["before"]) if q.get("before") else None, q.get("errors") == "1", q.get("model"))}
+
+
+@handler(admin=False)
+async def my_requests(request, acc, j):
+    return _log(request, acc["name"])
+
+
+@handler(admin=False)
+async def my_request(request, acc, j):
+    r = A.log_get(acc["name"], request.path_params["rid"])
+    return r or G._err(404, "no such request of yours", "not_found")
+
+
+@handler(admin=False)
+async def queue(request, acc, j):
+    """Where my requests are in the queue; other accounts only as numbers."""
+    v = G.sched.view()
+    return {**v, "queue": v["queue"] if G._admin(acc) else [w for w in v["queue"] if w["account"] == acc["name"]]}
+
+
+# ---------- admin ----------
+@handler
+async def accounts(request, acc, j):
+    """GET: list. POST {"name", "role"?, "note"?, "email"?, "password"?}: create, returns an API key once."""
+    if request.method == "GET":
+        use = {u["key"]: u for u in A.usage("account", 30)}
+        return {"accounts": [{**a, "usage_30d": use.get(a["name"])} for a in A.list_accounts()], "settings": A.public_settings(), "master_usage_30d": use.get("admin")}
+    key = A.create(str(j.get("name", "")), j.get("role", "user"), j.get("note"), password=j.get("password"), email=j.get("email"))
+    return {**A.get(j["name"]), "key": key}
+
+
+@handler
+async def account(request, acc, j):
+    """PATCH {"role", "disabled", "note", "limits", "password"}; DELETE (with its data); POST .../rotate -> one new key."""
+    name = request.path_params["name"]
+    if A.get(name) is None:
+        return G._err(404, f"no account {name!r}", "not_found")
+    if request.url.path.endswith("/rotate"):
+        return {"name": name, "key": A.rotate(name)}
+    if request.method == "DELETE" or j.get("disabled"):
+        if name == acc["name"]:
+            raise ValueError("you cannot delete or disable your own account")
+        await G.cancel_matching(lambda i: i.get("account") == name)
+    if request.method == "DELETE":
+        A.delete(name)
+        shutil.rmtree(G.TASKS / name, ignore_errors=True)
+        return {"deleted": name}
+    r = A.update(name, **j)
+    if j.get("disabled"):
+        A.sessions_delete(name)
+    return r
+
+
+@handler
+async def settings(request, acc, j):
+    """Access settings (accounts.py: DEFAULT_SETTINGS)."""
+    if request.method == "PUT":
+        A.set_settings(A.check_settings(j, C.models()))
+    return {**A.public_settings(), "registration_token_file": str(A.REG_TOKEN_FILE), "models_on_disk": [m for m in G._models() if m != G.FAKE]}
+
+
+@handler
+async def registration_token(request, acc, j):
+    return {"token": A.registration_token()}
+
+
+@handler
+async def machine(request, acc, j):
+    """Machine settings (config.py: SETTINGS). PUT {KEY: value}; null = back to the default."""
+    if request.method == "PUT":
+        C.set_config(j)
+    over, eff = C.overrides()["config"], C.config()
+    return {"settings": [{"key": k, "label": s[1], "help": s[2], "applies": s[3], "value": eff.get(k, ""), "changed": k in over} for k, s in C.SETTINGS.items()],
+            "machine": {"cores": C.CPUS, "ram_gb": round(C.ram_gb(), 1), "models_disk_gb": round(hub.disk_gb(), 1), "gpu_build": (C.ROOT / "bin/llama-server-gpu").exists()}}
+
+
+@handler
+async def models(request, acc, j):
+    """POST {"name", "repo", "file", "download"?: true}: add a Hugging Face model. (GET is /admin/models in app.py.)"""
+    await hub.add(str(j.get("name", "")), str(j.get("repo", "")), str(j.get("file", "")))
+    if j.get("download", True):
+        hub.start(j["name"])
+    return {"name": j["name"], **C.models()[j["name"]]}
+
+
+@handler
+async def model(request, acc, j):
+    """PATCH: change its settings (config.py: MODEL_FIELDS; null = default). DELETE: remove the file from disk."""
+    name = request.path_params["name"]
+    if name not in C.models():
+        return G._err(404, f"no model {name!r}", "not_found")
+    if request.method == "PATCH":
+        return {"name": name, **C.set_model(name, j)}
+    if G._pid(name) or G.life["starting"] == name:
+        return G._err(409, f"{name} is loaded; unload it first", "model_busy")
+    if (hub.downloads.get(name) or {}).get("state") in ("running", "checking"):
+        raise ValueError("stop the download first")
+    return {"deleted": name, "freed_gb": hub.delete(name)}
+
+
+@handler
+async def download(request, acc, j):
+    """POST: start or resume. DELETE: stop (what was downloaded is kept for resuming)."""
+    name = request.path_params["name"]
+    if request.method == "DELETE":
+        return {"stopped": hub.stop(name)}
+    hub.start(name)
+    return {"name": name, "download": hub.view(name)}
+
+
+@handler
+async def hub_search(request, acc, j):
+    q = request.query_params
+    return await hub.files(q["repo"]) if q.get("repo") else {"results": await hub.search(q.get("q", ""))}
+
+
+@handler
+async def usage(request, acc, j):
+    """?by=account|model|day|path&days=30&account=name"""
+    q, d = request.query_params, _days(request)
+    by = [q["by"]] if q.get("by") else ["day", "account", "model", "path"]
+    return {"days": d, **{"by_" + b: A.usage(b, d, q.get("account")) for b in by}}
+
+
+@handler
+async def requests(request, acc, j):
+    """Every account's requests: numbers only. Prompt and answer text is visible to its own account alone."""
+    return _log(request, request.query_params.get("account"))
+
+
+@handler
+async def manifest(request, acc, j):
+    """GET: the setup as TOML. POST {"toml": text, "dry_run": true}: check or apply one."""
+    if request.method == "GET":
+        d, warn = M.export()
+        return PlainTextResponse(M.dumps(d), headers={"X-Notes": "; ".join(warn)})
+    dry = j.get("dry_run", True) is not False
+    ch = M.apply(tomllib.loads(str(j.get("toml", ""))), dry=dry)
+    return {"dry_run": dry, "changes": ch, "to_download": M.to_download()}
+
+
+routes = [
+    Route("/v1/me", me), Route("/v1/me/rotate", me_rotate, methods=["POST"]), Route("/v1/usage", my_usage), Route("/v1/queue", queue),
+    Route("/v1/requests", my_requests), Route("/v1/requests/{rid:int}", my_request),
+    Route("/admin/accounts", accounts, methods=["GET", "POST"]), Route("/admin/accounts/{name}", account, methods=["PATCH", "DELETE"]),
+    Route("/admin/accounts/{name}/rotate", account, methods=["POST"]), Route("/admin/settings", settings, methods=["GET", "PUT"]),
+    Route("/admin/registration-token", registration_token), Route("/admin/machine", machine, methods=["GET", "PUT"]),
+    Route("/admin/models", models, methods=["POST"]), Route("/admin/models/{name}", model, methods=["PATCH", "DELETE"]),
+    Route("/admin/models/{name}/download", download, methods=["POST", "DELETE"]), Route("/admin/hub", hub_search),
+    Route("/admin/usage", usage), Route("/admin/requests", requests), Route("/admin/manifest", manifest, methods=["GET", "POST"]),
+]

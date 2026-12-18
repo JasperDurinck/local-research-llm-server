@@ -7,11 +7,14 @@ TMP = Path(tempfile.mkdtemp(prefix="llmtest-"))
 os.environ["LLM_KEYFILE"] = str(TMP / "key")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "gateway"))
 import httpx
+import config as C
+C.FILE, C.ENV = TMP / "data" / "config.json", TMP / ".env"
 import accounts as A
 A.DB, A.REG_TOKEN_FILE = TMP / "data" / "t.db", TMP / "register_token"
 import app as G
 import tools as T
-G.TASKS, G.RUNM, G.REQLOG = TMP / "tasks", TMP / "run", TMP / "requests.jsonl"
+G.TASKS, G.RUNM = TMP / "tasks", TMP / "run"
+G.H.MODELS = TMP / "models"
 G.RUNM.mkdir()
 
 MODEL = "lfm2.5-8b-a1b"
@@ -54,6 +57,10 @@ async def backend(request):
         if "moved" in request.url.path:
             return httpx.Response(302, headers={"location": "http://127.0.0.1:9434/secret"})
         return httpx.Response(200, json={"stock": 7})
+    if request.url.path == "/apply-template":
+        return httpx.Response(200, json={"prompt": " ".join(m["content"] for m in json.loads(request.content)["messages"])})
+    if request.url.path == "/tokenize":
+        return httpx.Response(200, json={"tokens": json.loads(request.content)["content"].split()})
     if not request.url.path.endswith("/chat/completions"):
         return httpx.Response(200, json={"path": request.url.path})
     b = json.loads(request.content); seen.append(b)
@@ -64,11 +71,13 @@ async def backend(request):
                                      "timings": {"prompt_n": 5, "cache_n": 3, "predicted_n": 2, "prompt_ms": 10, "predicted_ms": 10}})
 
 
-async def _ensure(model=None, rid=None): return model or MODEL
+loads = []
+async def _ensure(model=None, rid=None):
+    loads.append(model); return model or MODEL
 G.ensure_loaded = _ensure
 G._loaded = lambda: {MODEL: 1}
-G._models = lambda: {k: v for k, v in G._all_models().items() if k in (MODEL, "qwen3.5-4b")}
-G._url = lambda name: "http://backend:1"
+G._models = lambda: {k: v for k, v in G._all_models().items() if k in (MODEL, "qwen3.5-4b")} | {G.FAKE: {"file": "", "reasoning": "toggle"}}
+G._url = lambda name: "http://fake" if name == G.FAKE else "http://backend:1"
 _Client = httpx.AsyncClient
 
 
@@ -83,7 +92,7 @@ T.httpx = type("H", (), {"AsyncClient": ToolClient, "HTTPError": httpx.HTTPError
 async def server():
     A.db(); A.registration_token()
     G.life_lock = asyncio.Lock()
-    G.client = _Client(transport=httpx.MockTransport(backend))
+    G.client = _Client(transport=httpx.MockTransport(backend), mounts={"all://fake": G.fake.Transport()})
     G.P.wake = asyncio.Event()
     w = asyncio.create_task(G.P.worker())
     async with _Client(transport=httpx.ASGITransport(app=G.app), base_url="http://t", timeout=20) as c:

@@ -161,12 +161,31 @@ async def run_job(job):
         r, e = await G._agent_collect(G._agent(acc, "/v1/jobs", body, names, want, keep, "job:" + job["id"]))
     except ValueError as ex:
         return A.job_finish(job["id"], "failed", error=str(ex))
-    if e:
+    if e and e.get("code") == 499:
+        A.job_finish(job["id"], "cancelled")
+    elif e:
         A.job_finish(job["id"], "failed", error=str(e.get("message", e))[:500])
     elif r["finish_reason"] == "cancelled":
         A.job_finish(job["id"], "cancelled")
     else:
         A.job_finish(job["id"], "done", result=G._completion(r))
+
+
+def in_hours(spec, hour):
+    if not spec:
+        return True
+    a, b = (int(x) for x in spec.split("-"))
+    return a <= hour < b if a < b else hour >= a or hour < b
+
+
+def may_run():
+    """The admin's conditions for background work: hours, and how busy the rest of the machine is."""
+    cfg = G._config()
+    if not in_hours(cfg.get("JOB_HOURS", ""), time.localtime().tm_hour):
+        return False
+    cap, last = float(cfg.get("JOB_MAX_CPU", 100)), list(G.samples)[-15:]
+    cpu = [sum(s["cpu"]) / len(s["cpu"]) for s in last if s.get("cpu")]
+    return cap >= 100 or G.sched.running or not cpu or sum(cpu) / len(cpu) <= cap
 
 
 async def worker():
@@ -180,6 +199,10 @@ async def worker():
                     await asyncio.wait_for(wake.wait(), 60)
                 except asyncio.TimeoutError:
                     A.jobs_prune()
+                    A.log_prune()
+                continue
+            if not may_run():
+                await asyncio.sleep(5)
                 continue
             t0 = time.time()
             while (G.inflight or G.agents) and time.time() - t0 < MAX_WAIT_FOR_IDLE_S:
@@ -209,6 +232,8 @@ async def jobs(request):
         prepare(acc, j.get("request"))
     except ValueError as e:
         return G._err(400, str(e), "bad_request")
+    if (e := G._over_limit(acc)):
+        return e
     if A.jobs_open(acc["name"]) >= A.settings()["max_queued_jobs"]:
         return G._err(429, "too many unfinished jobs for this account", "rate_limit")
     jid = A.job_create(acc["name"], j["request"], str(j["tag"])[:100] if j.get("tag") else None)

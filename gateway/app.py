@@ -25,15 +25,28 @@ from starlette.responses import JSONResponse, Response, StreamingResponse, FileR
 from starlette.routing import Route, Mount
 from starlette.staticfiles import StaticFiles
 
+import config as C                       # settings, model catalogue, .env
 import accounts as A                     # accounts, chats, settings (SQLite)
+import scheduler as S                    # who may use the model next
 import tools as T                        # built-in tools (calculator, finance, web APIs, ...)
 
 ROOT = Path(__file__).resolve().parent.parent
 RUNM = ROOT / "run" / "models"          # <name>.pid and <name>.port of each loaded model (written by backend.sh)
 TASKS = ROOT / "tasks"                  # <name>.json task definitions
-KEY = Path(os.environ.get("LLM_KEYFILE", Path.home() / ".config/local-llm/key")).read_text().strip()
+KEY = C.env().get("LLM_MASTER_KEY") or Path(os.environ.get("LLM_KEYFILE", Path.home() / ".config/local-llm/key")).read_text().strip()
+BKEYFILE = ROOT / "run" / "backend.key"  # key between this process and the model servers
+
+
+def _backend_key():
+    if not BKEYFILE.exists():
+        BKEYFILE.parent.mkdir(exist_ok=True)
+        with os.fdopen(os.open(BKEYFILE, os.O_WRONLY | os.O_CREAT, 0o600), "w") as f:
+            f.write(secrets.token_urlsafe(32) + "\n")
+    return BKEYFILE.read_text().strip()
+
+
+BKEY = _backend_key()
 HOST = "127.0.0.1"
-REQLOG = ROOT / "logs" / "requests.jsonl"
 HIST_SECONDS = 300
 START_TIMEOUT_S = 150      # minimum; backend.sh gives up after LOAD_TIMEOUT_S (config.env) without /health
 
@@ -54,15 +67,7 @@ life = {"starting": None,        # model name while a load is running
 
 
 # ---------- config and models ----------
-def _config():
-    """config.env as a dict (KEY=value lines, comments stripped). Re-read on every use."""
-    d = {}
-    for line in (ROOT / "config.env").read_text().splitlines():
-        line = line.split("#")[0].strip()
-        if "=" in line:
-            k, v = line.split("=", 1)
-            d[k] = v.strip().strip('"')
-    return d
+_config = C.config
 
 
 def _cfg_float(key, default):
@@ -76,21 +81,28 @@ def _idle_min():
     return max(0.0, _cfg_float("IDLE_UNLOAD_MIN", 5))
 
 
-def _cores(spec):
-    out = []
-    for part in spec.split(","):
-        a, _, b = part.partition("-")
-        out += list(range(int(a), int(b or a) + 1))
-    return out
-
-
-def _all_models():
-    return tomllib.load(open(ROOT / "models.toml", "rb"))
+_cores = C.cores
+_all_models = C.models
+FAKE = "fake"                            # built-in test model: instant, deterministic (client/fake_llm.py)
 
 
 def _models():
-    """name -> entry for the models of models.toml whose file is on disk."""
-    return {k: v for k, v in _all_models().items() if (ROOT / "models" / v["file"]).exists()}
+    """name -> entry for the models that can be used: those on disk, and the fake."""
+    return {**{k: v for k, v in _all_models().items() if (ROOT / "models" / v["file"]).exists()}, FAKE: {"file": "", "reasoning": "toggle"}}
+
+
+def _device(name):
+    return FAKE if name == FAKE else _all_models().get(name, {}).get("device") or _config().get("DEVICE", "cpu")
+
+
+def _slots(name):
+    """Slots of the running server; before that, as configured."""
+    if name == FAKE:
+        return 64
+    try:
+        return int((RUNM / f"{name}.slots").read_text())
+    except (OSError, ValueError):
+        return int(_all_models().get(name, {}).get("parallel") or _config().get("PARALLEL", 4))
 
 
 def _pid(name):
@@ -116,6 +128,8 @@ def _loaded():
 
 
 def _url(name):
+    if name == FAKE:
+        return "http://fake"
     try:
         return f"http://{HOST}:{int((RUNM / f'{name}.port').read_text())}"
     except (OSError, ValueError):
@@ -179,7 +193,7 @@ async def sampler():
 
 async def _refresh_one(name):
     """Health, slot count and queue depth of one model server (cheap)."""
-    h = {"Authorization": f"Bearer {KEY}"}
+    h = {"Authorization": f"Bearer {BKEY}"}
     url = _url(name)
     if not url or not _pid(name):
         backends.pop(name, None)
@@ -300,6 +314,8 @@ async def ensure_loaded(model=None, rid=None):
     loaded model, else the default. Other models stay loaded unless RAM is short; then the least recently used
     idle ones are unloaded. Models in use or kept alive are never unloaded for this: the call waits up to
     SWITCH_WAIT_S for room, then raises Busy."""
+    if model == FAKE:
+        return FAKE
     want = model or _primary() or _config().get("MODEL")
     if rid in inflight:
         inflight[rid]["want"] = want
@@ -415,81 +431,50 @@ def _state():
     per = [_model_state(n, now) for n in sorted(set(_loaded()) | ({life["starting"]} - {None}))]
     p = next((s for s in per if s["model"] == prim), None) or _model_state(cfg.get("MODEL"), now)
     return {
-        "state": p["state"], "model": prim, "default_model": cfg.get("MODEL"), "mode": cfg.get("MODE"),
+        "state": p["state"], "model": prim, "default_model": cfg.get("MODEL"),
         "idle_unload_min": _idle_min(), "inflight": len(inflight),
         "idle_s": p["idle_s"], "unload_in_s": p["unload_in_s"], "keep_alive": p["keep_alive"],
         "rss_backend_gb": round(_rss_backends() / 2**30, 2), "rss_gateway_gb": round(_rss(os.getpid()) / 2**30, 2),
-        "mem_cap_gb": _cfg_float("MEM_CAP_GB", 20), "loaded": per, "turn": turns.view(),
+        "mem_cap_gb": _cfg_float("MEM_CAP_GB", 20), "loaded": per, "turn": {k: v for k, v in sched.view().items() if k != "queue"},
         "starts": life["starts"], "unloads": life["unloads"], "last_load_s": life["last_load_s"],
         "last_unload_reason": life["last_unload_reason"], "last_error": life["last_error"],
     }
 
 
-# ---------- compute turns: one model computes at a time ----------
-class Turns:
-    """All model servers share the same cores. Two models computing at once slow each other down ~30x
-    (llama.cpp's per-op thread barriers stall when 8
-    threads share 4 cores). So any number of requests may run together on the model that has the turn
-    (llama-server batches them in its slots), and requests for another model wait, first come first served:
-    a waiter for another model also stops new requests for the current one from jumping ahead."""
-
-    def __init__(self):
-        self.owner, self.n, self.q = None, 0, collections.deque()   # q: (model, future)
-
-    def _grant(self):
-        while self.q:
-            m, fut = self.q[0]
-            if fut.done():                      # cancelled while waiting
-                self.q.popleft()
-                continue
-            if self.owner not in (None, m):
-                break
-            self.q.popleft()
-            self.owner, self.n = m, self.n + 1
-            fut.set_result(True)
-
-    async def acquire(self, model):
-        fut = asyncio.get_running_loop().create_future()
-        self.q.append((model, fut))
-        self._grant()
-        try:
-            await fut
-        except BaseException:
-            if fut.done() and not fut.cancelled():
-                self.release()                  # granted in the same instant the waiter went away
-            else:
-                fut.cancel()
-                self._grant()
-            raise
-
-    def release(self):
-        self.n = max(0, self.n - 1)
-        if self.n == 0:
-            self.owner = None
-        self._grant()
-
-    def view(self):
-        return {"model": self.owner, "running": self.n, "waiting": sum(1 for _, f in self.q if not f.done())}
-
-
-turns = Turns()
+sched = S.Scheduler(_slots, _device, lambda: int(_cfg_float("MAX_QUEUE", 100)))
 
 
 # ---------- request accounting ----------
-def _begin(path, stream=False, keep=None, account=None):
+def _begin(path, stream=False, keep=None, account=None, priority=1, text=None):
+    """text: the request body, kept only if the admin has switched on logging of prompts."""
     global counter
     counter += 1
     inflight[counter] = {"start": time.time(), "path": path, "stream": stream, "active": False, "keep_alive": keep,
-                         "account": account}
+                         "account": account, "priority": 2 if path == "/v1/jobs" else priority}
+    if text is not None and A.settings()["log_content"]:
+        inflight[counter].update(request=text if isinstance(text, str) else json.dumps(text, ensure_ascii=False), response="")
     return counter
+
+
+def _said(rid, text):
+    """Collect the answer for the log, if that is on."""
+    if text and "response" in inflight.get(rid, ()):
+        inflight[rid]["response"] += text
+
+
+def _priority(request, j=None):
+    """0 for the web chat, 2 for "priority": "low", else 1."""
+    if isinstance(j, dict) and j.pop("priority", None) == "low":
+        return 2
+    return 0 if request.headers.get("x-llm-web") == "1" else 1
 
 
 def _finish(rid, status, timings=None, usage=None, ttft=None, error=None):
     info = inflight.pop(rid, None)
     if info is None:
         return
-    if info.get("turn"):
-        turns.release()
+    if info.get("ticket"):
+        sched.release(info["ticket"])
     now = time.time()
     model = info.get("model")
     if model:
@@ -520,28 +505,46 @@ def _finish(rid, status, timings=None, usage=None, ttft=None, error=None):
             rec["ttft_s"] = round(rec["queue_s"] + t["prompt_ms"] / 1000, 3)
     requests_log.append(rec)
     try:
-        with open(REQLOG, "a") as f:
-            f.write(json.dumps(rec) + "\n")
-    except OSError:
-        pass
+        A.log_request({**rec, "t": info["start"], "day": A.today(), "output_tokens": rec["completion_tokens"], "stream": int(bool(info["stream"])),
+                       "compute_s": round(((t.get("prompt_ms") or 0) + (t.get("predicted_ms") or 0)) / 1000, 3) if t else None,
+                       "request": info.get("request"), "response": info.get("response")})
+    except Exception as e:                  # the log must never break a request
+        print(f"request log: {e!r}", flush=True)
 
 
 _touched = {}
 
 
+def is_master(key):
+    return secrets.compare_digest(str(key).encode(), KEY.encode())
+
+
 def _account(request):
-    """The account of the request's key ({"name", "role"}), or None. The master key is the "admin" account."""
+    """The account of the request's key or browser session ({"name", "role", "limits"}), or None."""
     a = request.headers.get("authorization", "")
     key = a[7:].strip() if a.startswith("Bearer ") else request.headers.get("x-api-key", "")
     if not key:
-        return None
-    if secrets.compare_digest(key, KEY):
-        return {"name": "admin", "role": "admin"}
+        return Auth.from_cookie(request)
+    if is_master(key):
+        return A.account("admin")
     acc = A.lookup(key)
-    if acc and time.time() - _touched.get(acc["name"], 0) > 60:
-        _touched[acc["name"]] = time.time()
-        A.touch(acc["name"])
+    if acc and time.time() - _touched.get(A._hash(key), 0) > 60:
+        _touched[A._hash(key)] = time.time()
+        A.touch(acc["name"], key)
     return acc
+
+
+def token_cap(acc):
+    """Tokens this account may use per day; 0 = no limit."""
+    lim = acc.get("limits") or {}
+    return lim["tokens_per_day"] if "tokens_per_day" in lim else 0 if _admin(acc) else A.settings()["tokens_per_day"]
+
+
+def _over_limit(acc):
+    """An error response if the account has used up its tokens for today."""
+    cap = token_cap(acc)
+    if cap and A.tokens_today(acc["name"]) >= cap:
+        return _err(429, f"the daily limit of {cap} tokens for this account is used up; it resets at midnight", "rate_limit")
 
 
 def _authorized(request):
@@ -566,7 +569,8 @@ def _allowed(acc):
     """Models this account may use, in the admin's order. Admins: every model on disk."""
     if _admin(acc):
         return list(_models())
-    return [m for m in A.settings().get("allowed_models", []) if m in _models()]
+    names = (acc.get("limits") or {}).get("models") or A.settings()["allowed_models"]
+    return [m for m in names if m in _models()] + [FAKE]
 
 
 def _pick(acc, name):
@@ -579,10 +583,10 @@ def _pick(acc, name):
         return name, None
     if name in _models():
         return None, _err(403, f"model {name!r} is not available to this account; available: {', '.join(allowed) or 'none'}", "model_not_allowed")
-    if not allowed:
+    loaded, real = _loaded(), [m for m in allowed if m != FAKE]
+    if not real:
         return None, _err(403, "no model is available to this account (ask the admin)", "model_not_allowed")
-    loaded = _loaded()
-    return next((m for m in allowed if m in loaded), allowed[0]), None
+    return next((m for m in real if m in loaded), real[0]), None
 
 
 def _keep_cap(acc, minutes):
@@ -612,11 +616,29 @@ async def _acquire(rid, want):
         raise
     inflight[rid]["model"] = model
     try:
-        await turns.acquire(model)             # wait while another model is computing
+        wait = inflight[rid]["wait"] = asyncio.ensure_future(sched.acquire(model, inflight[rid].get("account"), inflight[rid].get("priority", 1)))
+        try:
+            await asyncio.wait({wait})
+        except BaseException:                  # the client went away: leave the queue, or give the slot back
+            wait.cancel()
+            await asyncio.wait({wait})
+            if not wait.cancelled() and not wait.exception():
+                sched.release(wait.result())
+            raise
+        if wait.cancelled():                   # cancel_matching() took it out of the queue
+            _finish(rid, 499, error="cancelled while waiting in the queue")
+            return None, _err(499, "cancelled", "cancelled")
+        ticket = wait.result()
+    except S.QueueFull as e:
+        _finish(rid, 429, error=str(e))
+        return None, _err(429, str(e), "queue_full")
     except BaseException:
-        _finish(rid, 499, error="client disconnected while waiting for another model to finish")
+        _finish(rid, 499, error="client disconnected while waiting in the queue")
         raise
-    inflight[rid].update(active=True, turn=True, load_wait_s=round(time.time() - inflight[rid]["start"], 2))
+    inflight[rid].update(active=True, ticket=ticket, load_wait_s=round(time.time() - inflight[rid]["start"], 2))
+    if inflight[rid].get("cancelled"):
+        _finish(rid, 499, error="cancelled before start")
+        return None, _err(499, "cancelled", "cancelled")
     return model, None
 
 
@@ -660,10 +682,13 @@ def abortable(handler):
             return too_big
         acc = _account(request)
         if acc and not _admin(acc) and request.method == "POST":
-            n, cap = sum(v == acc["name"] for v in busy.values()), A.settings()["max_requests"]
+            n = sum(v == acc["name"] for v in busy.values())
+            cap = (acc.get("limits") or {}).get("max_requests") or A.settings()["max_requests"]
             if n >= cap:
                 return _err(429, f"this account already has {n} requests running or waiting (limit {cap}); "
                                  "wait for one, or queue work with POST /v1/jobs", "rate_limit")
+        if acc and request.method == "POST" and (e := _over_limit(acc)):
+            return e
         key = object()
         busy[key] = acc["name"] if acc else None
         task = asyncio.ensure_future(handler(request))
@@ -705,7 +730,7 @@ def _tool_body(body, names, extra):
     return b
 
 
-async def _agent(acc, path, body, names, want, keep, client_id=None):
+async def _agent(acc, path, body, names, want, keep, client_id=None, priority=1):
     """Yields chat.completion.chunk dicts. Text streams as usual. After each round of tool calls there is one extra
     chunk with empty "choices" and "tool_messages" (the messages to keep in the history) and "tool_runs" (for display);
     whatever text came before it belongs to those messages, not to the answer. Failures yield {"error": ...}."""
@@ -718,7 +743,7 @@ async def _agent(acc, path, body, names, want, keep, client_id=None):
     try:
         yield {"object": "chat.completion.chunk", "choices": [], "tools_loaded": names}
         for step in range(MAX_TOOL_STEPS + 1):
-            rid = _begin(path, True, keep, acc["name"])
+            rid = _begin(path, True, keep, acc["name"], priority, body["messages"])
             if client_id:
                 inflight[rid]["client_id"] = client_id[:64]
             model, err = await _acquire(rid, want)
@@ -731,7 +756,7 @@ async def _agent(acc, path, body, names, want, keep, client_id=None):
             status, error, resp = 200, None, None
             try:
                 resp = await client.send(client.build_request("POST", _url(model) + "/v1/chat/completions", json=body,
-                                                              headers={"Authorization": f"Bearer {KEY}"}), stream=True)
+                                                              headers={"Authorization": f"Bearer {BKEY}"}), stream=True)
                 inflight[rid]["resp"] = resp
                 if resp.status_code != 200:
                     data = await resp.aread()
@@ -757,6 +782,7 @@ async def _agent(acc, path, body, names, want, keep, client_id=None):
                         finish = ch.get("finish_reason") or finish
                         ch["finish_reason"] = None
                         text += d.get("content") or ""
+                        _said(rid, d.get("content"))
                         think += d.get("reasoning_content") or ""
                         for c in d.pop("tool_calls", None) or []:
                             x = calls.setdefault(c.get("index", 0), {"id": "", "name": "", "arguments": ""})
@@ -839,7 +865,7 @@ def _err_dict(e):
     return JSONResponse({"error": e}, status_code=code)
 
 
-async def _agent_response(request, acc, path, j, spec, want, keep, stream):
+async def _agent_response(request, acc, path, j, spec, want, keep, stream, prio=1):
     """/v1/chat/completions with "use_tools"."""
     msgs = j.get("messages")
     if j.get("tools") or j.get("response_format") or j.get("json_schema") or j.get("grammar"):
@@ -850,7 +876,7 @@ async def _agent_response(request, acc, path, j, spec, want, keep, stream):
         names = _tool_names(spec, msgs, acc)
     except ValueError as e:
         return _err(400, str(e), "bad_request")
-    gen = _agent(acc, path, j, names, want, keep, request.headers.get("x-client-id"))
+    gen = _agent(acc, path, j, names, want, keep, request.headers.get("x-client-id"), prio)
     if stream:
         async def sse():
             async with contextlib.aclosing(gen) as g:
@@ -908,7 +934,7 @@ async def proxy(request):
         return _err(401, "invalid or missing API key", "auth")
     path = "/v1/" + request.path_params["path"]
     body = await request.body()
-    headers = {"Authorization": f"Bearer {KEY}", "Content-Type": request.headers.get("content-type", "application/json")}
+    headers = {"Authorization": f"Bearer {BKEY}", "Content-Type": request.headers.get("content-type", "application/json")}
     if request.method == "GET":
         prim = _primary()
         if not prim or not backends.get(prim, {}).get("up"):
@@ -920,10 +946,13 @@ async def proxy(request):
         return Response(r.content, status_code=r.status_code, media_type=r.headers.get("content-type"))
 
     acc = request.state.acc
-    stream, keep, j, use_tools = False, None, None, None
+    stream, keep, j, use_tools, prio = False, None, None, None, _priority(request)
     try:
         j = json.loads(body)
         stream = bool(j.get("stream"))
+        if "priority" in j:
+            prio = _priority(request, j)
+            body = json.dumps(j).encode()
         if path == "/v1/chat/completions" and ("profile" in j or "think" in j):
             try:
                 P.expand(acc, j)
@@ -943,8 +972,8 @@ async def proxy(request):
     if e:
         return e
     if use_tools and path == "/v1/chat/completions":
-        return await _agent_response(request, acc, path, j, use_tools, want, keep, stream)
-    rid = _begin(path, stream, keep, acc["name"])
+        return await _agent_response(request, acc, path, j, use_tools, want, keep, stream, prio)
+    rid = _begin(path, stream, keep, acc["name"], prio, body.decode("utf8", "replace"))
     cid = request.headers.get("x-client-id")          # lets POST /admin/cancel stop this request (see cancel())
     if cid:
         inflight[rid]["client_id"] = cid[:64]
@@ -992,6 +1021,8 @@ async def proxy(request):
         try:
             j = json.loads(data)
             timings, usage = j.get("timings"), j.get("usage")
+            for c in j.get("choices") or []:
+                _said(rid, (c.get("message") or {}).get("content") or c.get("text"))
         except Exception:
             pass
         _finish(rid, resp.status_code, timings, usage, error=None if resp.status_code == 200 else data[:200].decode("utf8", "replace"))
@@ -1014,6 +1045,8 @@ async def proxy(request):
                         j = json.loads(line[6:])
                     except Exception:
                         continue
+                    for c in j.get("choices") or []:
+                        _said(rid, (c.get("delta") or {}).get("content") or c.get("text"))
                     if ttft is None and j.get("choices"):
                         d = j["choices"][0].get("delta", {})
                         if d.get("content") or d.get("reasoning_content") or d.get("tool_calls"):
@@ -1045,6 +1078,8 @@ async def cancel_matching(match):
         if match(info) and not info.get("cancelled"):
             info["cancelled"] = True
             hit.add(info.get("client_id") or rid)
+            if info.get("wait") is not None and not info["wait"].done():
+                info["wait"].cancel()
             if info.get("resp") is not None:
                 with contextlib.suppress(Exception):
                     await info["resp"].aclose()
@@ -1146,14 +1181,14 @@ async def _task_run_one(name, t, inp, acc):
     want, e = _pick(acc, t.get("model"))
     if e:
         return {"ok": False, "error": json.loads(e.body)["error"]["message"], "status": e.status_code}
-    rid = _begin(f"/v1/tasks/{name}/run", keep=_keep_cap(acc, t.get("keep_alive")), account=acc["name"])
+    rid = _begin(f"/v1/tasks/{name}/run", keep=_keep_cap(acc, t.get("keep_alive")), account=acc["name"], text=inp)
     model, err = await _acquire(rid, want)
     if err:
         return {"ok": False, "error": json.loads(err.body)["error"]["message"], "status": err.status_code}
     t0 = time.time()
     try:
         r = await client.post(_url(model) + "/v1/chat/completions", json=_task_body(t, inp, model),
-                              headers={"Authorization": f"Bearer {KEY}"})
+                              headers={"Authorization": f"Bearer {BKEY}"})
     except (httpx.HTTPError, TypeError) as e:
         _finish(rid, 503, error=repr(e))
         return {"ok": False, "error": f"backend unavailable: {e!r}", "status": 503}
@@ -1165,6 +1200,7 @@ async def _task_run_one(name, t, inp, acc):
         return {"ok": False, "error": r.text[:500], "status": r.status_code}
     j = r.json()
     tm = j.get("timings") or {}
+    _said(rid, j["choices"][0]["message"].get("content"))
     _finish(rid, 200, tm, j.get("usage"))
     ch = j["choices"][0]
     raw = ch["message"].get("content") or ""
@@ -1271,11 +1307,14 @@ async def admin_models(request):
     loaded = _loaded()
     acc = request.state.acc
     allowed = set(_allowed(acc))
-    default = _config().get("MODEL") if _admin(acc) else next(iter(_allowed(acc)), None)
+    default = _config().get("MODEL") if _admin(acc) else next((m for m in _allowed(acc) if m != FAKE), None)
     return JSONResponse({"loaded": sorted(loaded), "default": default, "account": acc,
                          "models": [{"name": k, "params": v.get("params"), "size_gb": v.get("size_gb"),
                                      "chat": v.get("chat", True), "reasoning": v.get("reasoning", "toggle"),
-                                     "max_tokens": v.get("max_tokens"),
+                                     "max_tokens": v.get("max_tokens"), "notes": v.get("notes"), "licence": v.get("licence"), "repo": v.get("repo"),
+                                     "parallel": v.get("parallel"), "ctx_per_slot": v.get("ctx_per_slot") or int(_cfg_float("CTX_PER_SLOT", 8192)),
+                                     "device": _device(k), "added": bool(v.get("added")), "download": H.view(k) if _admin(acc) else None,
+                                     "allowed": k in A.settings()["allowed_models"],
                                      "on_disk": (ROOT / "models" / v["file"]).exists(), "loaded": k in loaded}
                                     for k, v in _all_models().items() if _admin(acc) or k in allowed]})
 
@@ -1351,105 +1390,15 @@ async def stats(request):
     return JSONResponse({
         "now": now,
         "backend": backend_info, "backends": backends, "state": _state(),
-        "llm_cores": _cores(_config().get("CORES", "4-7")), "mode": _config().get("MODE"),
-        "inflight": [{"id": k, "age_s": round(now - v["start"], 1), "path": v["path"], "stream": v["stream"],
-                      "model": v.get("model") or v.get("want")} for k, v in inflight.items()],
-        "queue_depth": backend_info["deferred"],
+        "llm_cores": _cores(_config().get("CORES", "4-7")), 
+        "queue": sched.view(), "inflight": [{"id": k, "age_s": round(now - v["start"], 1), "path": v["path"], "stream": v["stream"],
+                      "model": v.get("model") or v.get("want"), "account": v.get("account"), "running": bool(v.get("active"))} for k, v in inflight.items()],
+        "queue_depth": len(sched.waiting),
         "samples": list(samples)[-n:],
         "requests": list(requests_log)[-100:][::-1],
         "avg_last20": {"decode_tps": avg("decode_tps"), "prefill_tps": avg("prefill_tps"), "ttft_s": avg("ttft_s")},
         "totals": {"requests": counter, "errors": sum(1 for r in requests_log if r["status"] != 200)},
     })
-
-
-# ---------- accounts ----------
-async def register(request):
-    """POST /v1/register {"name", "token", "note"?}: create a normal account; returns its key once. The token is in
-    ~/.config/local-llm/register_token (readable by the server's user only). No API key needed."""
-    j = await _json(request) or {}
-    if not A.settings().get("registration_open", True):
-        return _err(403, "registration is closed; ask the admin for an account", "forbidden")
-    if not secrets.compare_digest(str(j.get("token", "")), A.registration_token()):
-        return _err(403, "wrong registration token (see ~/.config/local-llm/register_token)", "forbidden")
-    try:
-        key = A.create(str(j.get("name", "")), "user", j.get("note"))
-    except ValueError as e:
-        return _err(409 if "exists" in str(e) else 400, str(e), "bad_request")
-    return JSONResponse({"name": j["name"], "key": key, "models": _allowed({"role": "user"}),
-                         "note": "store the key now: it is shown only once (an admin can rotate it)"})
-
-
-async def me(request):
-    """GET /v1/me: who am I, which models can I use, limits."""
-    if not _authorized(request):
-        return _err(401, "invalid or missing API key", "auth")
-    acc = request.state.acc
-    st = A.settings()
-    return JSONResponse({"name": acc["name"], "role": acc["role"], "models": _allowed(acc),
-                         "max_keep_alive_min": None if _admin(acc) else st.get("max_keep_alive_min")})
-
-
-async def me_rotate(request):
-    if not _authorized(request):
-        return _err(401, "invalid or missing API key", "auth")
-    if request.state.acc["name"] == "admin":
-        return _err(400, "the master key lives in ~/.config/local-llm/key; replace it there", "bad_request")
-    return JSONResponse({"name": request.state.acc["name"], "key": A.rotate(request.state.acc["name"])})
-
-
-async def admin_accounts(request):
-    """GET: list. POST {"name", "role"?, "note"?}: create, returns the key once."""
-    if (e := _deny_admin(request)):
-        return e
-    if request.method == "GET":
-        return JSONResponse({"accounts": A.list_accounts(), "settings": A.settings()})
-    j = await _json(request) or {}
-    try:
-        key = A.create(str(j.get("name", "")), j.get("role", "user"), j.get("note"))
-    except ValueError as e:
-        return _err(409 if "exists" in str(e) else 400, str(e), "bad_request")
-    return JSONResponse({**A.get(j["name"]), "key": key})
-
-
-async def admin_account(request):
-    """PATCH {"role"?, "disabled"?, "note"?}; DELETE (with its chats and tasks); POST .../rotate -> new key."""
-    if (e := _deny_admin(request)):
-        return e
-    name = request.path_params["name"]
-    if A.get(name) is None:
-        return _err(404, f"no account {name!r}", "not_found")
-    if request.url.path.endswith("/rotate"):
-        return JSONResponse({"name": name, "key": A.rotate(name)})
-    if request.method == "DELETE":
-        A.delete(name)
-        shutil.rmtree(TASKS / name, ignore_errors=True)
-        return JSONResponse({"deleted": name})
-    try:
-        return JSONResponse(A.update(name, **(await _json(request) or {})))
-    except ValueError as e:
-        return _err(400, str(e), "bad_request")
-
-
-async def admin_settings(request):
-    """GET / PUT {"allowed_models": [...], "registration_open": bool, "max_keep_alive_min": N}."""
-    if (e := _deny_admin(request)):
-        return e
-    if request.method == "GET":
-        return JSONResponse({**A.settings(), "registration_token_file": str(A.REG_TOKEN_FILE), "models_on_disk": list(_models())})
-    j = await _json(request) or {}
-    bad = set(j) - set(A.DEFAULT_SETTINGS)
-    if bad:
-        return _err(400, f"unknown setting(s) {sorted(bad)}", "bad_request")
-    if "allowed_models" in j and (not isinstance(j["allowed_models"], list) or set(j["allowed_models"]) - set(_all_models())):
-        return _err(400, f"allowed_models must be a list of models from models.toml: {', '.join(_all_models())}", "bad_request")
-    if "tool_hosts" in j:
-        if not isinstance(j["tool_hosts"], list) or not all(isinstance(h, str) and re.fullmatch(r"[A-Za-z0-9.-]+:\d{1,5}", h) for h in j["tool_hosts"]):
-            return _err(400, 'tool_hosts must be a list of "host:port", for example ["127.0.0.1:9000"]', "bad_request")
-        j["tool_hosts"] = [h.lower() for h in j["tool_hosts"]]
-    for k in ("max_requests", "max_queued_jobs"):
-        if k in j and (isinstance(j[k], bool) or not isinstance(j[k], int) or not 1 <= j[k] <= 10000):
-            return _err(400, f"{k} must be a whole number from 1 to 10000", "bad_request")
-    return JSONResponse(A.set_settings(j))
 
 
 # ---------- chats: stored conversations per account ----------
@@ -1501,7 +1450,7 @@ async def _chat_complete(acc, path, chat, messages, opts, client_id=None, contin
                 "tokens": {"cached": tm["cache_n"], "new": tm["prompt_n"], "output": tm["predicted_n"]},
                 "seconds": round(time.time() - t0, 2), "tool_runs": r["tool_runs"], "tool_messages": r["tool_messages"],
                 "tools_loaded": names}, None
-    rid = _begin(path, False, _keep_cap(acc, opts.get("keep_alive")), acc["name"])
+    rid = _begin(path, False, _keep_cap(acc, opts.get("keep_alive")), acc["name"], text=messages)
     if client_id:
         inflight[rid]["client_id"] = client_id[:64]
     model, err = await _acquire(rid, want)
@@ -1519,7 +1468,7 @@ async def _chat_complete(acc, path, chat, messages, opts, client_id=None, contin
     t0 = time.time()
     try:
         req = client.build_request("POST", _url(model) + "/v1/chat/completions", json=body,
-                                   headers={"Authorization": f"Bearer {KEY}"})
+                                   headers={"Authorization": f"Bearer {BKEY}"})
         resp = await client.send(req, stream=True)
         inflight[rid]["resp"] = resp                # lets /admin/cancel stop it
         try:
@@ -1542,6 +1491,7 @@ async def _chat_complete(acc, path, chat, messages, opts, client_id=None, contin
         return None, _err(resp.status_code, msg, "backend")
     j = json.loads(data)
     tm = j.get("timings") or {}
+    _said(rid, j["choices"][0]["message"].get("content"))
     _finish(rid, 200, tm, j.get("usage"))
     ch = j["choices"][0]
     return {"content": ch["message"].get("content") or "", "reasoning": ch["message"].get("reasoning_content") or None,
@@ -1723,7 +1673,7 @@ async def lifespan(app):
     global client, life_lock
     life_lock = asyncio.Lock()
     client = httpx.AsyncClient(timeout=httpx.Timeout(connect=5, read=None, write=30, pool=None),
-                               limits=httpx.Limits(max_connections=64))
+                               limits=httpx.Limits(max_connections=64), mounts={"all://fake": fake.Transport()})
     now = time.time()
     for name in _loaded():            # servers that outlived a gateway restart: idle clock starts now
         last_used.setdefault(name, now)
@@ -1733,6 +1683,9 @@ async def lifespan(app):
     A.db()
     A.registration_token()
     A.jobs_recover()
+    A.import_old_log(ROOT / "logs" / "requests.jsonl")
+    for r in reversed(A.log_list(limit=200)):     # the dashboard's history survives a restart
+        requests_log.append({**r, "t_start": r["t"], "completion_tokens": r["output_tokens"]})
     P.wake = asyncio.Event()
     await _refresh_backend()
     tasks = [asyncio.create_task(sampler()), asyncio.create_task(backend_poller()), asyncio.create_task(idle_watcher()),
@@ -1743,23 +1696,22 @@ async def lifespan(app):
     await client.aclose()
 
 
-import projects as P                     # needs the functions above
+import projects as P                     # these need the functions above
+import admin as Adm
+import auth as Auth
+import context as Ctx
+import hub as H
+import fake
 
 app = Starlette(
     routes=[
         Route("/", page), Route("/healthz", healthz), Route("/stats", stats),
-        Route("/admin/state", admin_state), Route("/admin/models", admin_models),
+        Route("/admin/state", admin_state), Route("/admin/models", admin_models, methods=["GET"]),
         Route("/admin/load", admin_load, methods=["POST"]), Route("/admin/switch", admin_load, methods=["POST"]),
         Route("/admin/unload", admin_unload, methods=["POST"]), Route("/admin/keepalive", admin_keepalive, methods=["POST"]),
         Route("/admin/cancel", cancel, methods=["POST"]),
-        Route("/admin/accounts", admin_accounts, methods=["GET", "POST"]),
-        Route("/admin/accounts/{name}", admin_account, methods=["PATCH", "DELETE"]),
-        Route("/admin/accounts/{name}/rotate", admin_account, methods=["POST"]),
-        Route("/admin/settings", admin_settings, methods=["GET", "PUT"]),
-        Route("/v1/register", register, methods=["POST"]),
-        Route("/v1/me", me), Route("/v1/me/rotate", me_rotate, methods=["POST"]),
         Route("/v1/cancel", cancel, methods=["POST"]),
-        Route("/v1/tools", tools_list), Route("/v1/tools/{name}", tool_call, methods=["POST"]), *P.routes,
+        Route("/v1/tools", tools_list), Route("/v1/tools/{name}", tool_call, methods=["POST"]), *P.routes, *Adm.routes, *Auth.routes, *Ctx.routes,
         Route("/v1/chats", chats, methods=["GET", "POST"]),
         Route("/v1/chats/{cid}", chat_item, methods=["GET", "PATCH", "DELETE"]),
         Route("/v1/chats/{cid}/{action}", abortable(chat_action), methods=["POST"]),

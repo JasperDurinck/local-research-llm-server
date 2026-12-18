@@ -2,7 +2,6 @@
 # status.sh: what is up, on which cores, resident memory, and speed of the last requests.
 set -uo pipefail
 . "$(dirname "$0")/common.sh"
-. "$ROOT/config.env"
 rss() { awk '/VmRSS/ {printf "%.2f GB", $2/1048576}' "/proc/$1/status" 2>/dev/null; }
 gp=$(cat "$ROOT/run/gateway.pid" 2>/dev/null); n=0
 for f in "$RUNM"/*.pid; do [ -f "$f" ] || continue; name=$(basename "$f" .pid); sp=$(pid_of "$name"); [ -n "$sp" ] || continue
@@ -10,8 +9,8 @@ for f in "$RUNM"/*.pid; do [ -f "$f" ] || continue; name=$(basename "$f" .pid); 
 done
 [ $n = 0 ] && echo "llama-server: off (no model loaded; default $MODEL loads on the first request)"
 if [ -n "$gp" ] && kill -0 "$gp" 2>/dev/null; then echo "gateway:      up  pid $gp  http://$HOST:$GATEWAY_PORT  RSS $(rss "$gp")"; else echo "gateway:      down"; fi
-echo "disk:         $(du -sh "$ROOT" | cut -f1) used by $ROOT (cap 50G)"
-curl -fsS -H "Authorization: Bearer $(cat "$KEYFILE")" "http://$HOST:$GATEWAY_PORT/stats?seconds=1" 2>/dev/null | python3 -c '
+echo "disk:         $(du -sh "$ROOT" | cut -f1) used by $ROOT (models: at most $MODELS_DISK_GB GB)"
+curl -fsS -H "Authorization: Bearer $(master_key)" "http://$HOST:$GATEWAY_PORT/stats?seconds=1" 2>/dev/null | python3 -c '
 import sys, json
 try: d = json.load(sys.stdin)
 except Exception: sys.exit()

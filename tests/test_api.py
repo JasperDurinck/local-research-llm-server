@@ -1,6 +1,6 @@
 """The whole API against a fake model: .venv/bin/python tests/test_api.py (seconds, no model needed)."""
 import asyncio, json
-from fake import *
+from harness import *
 
 
 async def main():
@@ -65,11 +65,12 @@ async def main():
         # interrupting and limits
         script[:] = ["SLOW"] * 4; slow = [asyncio.create_task(call("POST", "/v1/chat/completions", msg(use_tools="math") if i % 2 else msg(stream=False, use_tools="math"), K, **{"X-Client-Id": f"c{i}"})) for i in range(4)]
         await asyncio.sleep(0.7); s, r = await call("POST", "/v1/chat/completions", msg(), K); ok(s == 429, "per-account limit", s, r)
-        s, r = await call("POST", "/v1/chat/completions", msg(), K2); ok(s == 200, "other accounts are not affected")
+        s, r = await call("POST", "/v1/chat/completions", msg(model="fake"), K2); ok(s == 200, "other accounts are not affected")
+        s, r = await call("GET", "/v1/queue", key=K); ok(r["running"] == 2 and [w["position"] for w in r["queue"]] == [1, 2], "two run on the two slots, two wait", r); s, r = await call("GET", "/v1/queue", key=K2); ok(r["waiting"] == 2 and r["queue"] == [], "others see only numbers")
         s, r = await call("POST", "/v1/cancel", {"client_id": "c0"}, K2); ok(r["cancelled"] == 0, "cannot cancel someone else's request")
         s, r = await call("POST", "/v1/cancel", {"client_id": "c0"}, K); ok(r["cancelled"] == 1, "cancel one", r)
         s, r = await call("POST", "/v1/cancel", {"all": True}, K); ok(r["cancelled"] == 3, "cancel all of mine", r)
-        out = await asyncio.gather(*slow); ok(all(x[1]["choices"][0]["finish_reason"] == "cancelled" for x in out), "cancelled calls return what they had"); ok(not G.inflight and not G.agents and G.turns.n == 0, "nothing leaks", G.inflight, G.agents)
+        out = await asyncio.gather(*slow); ok(sorted(x[0] for x in out) == [200, 200, 499, 499] and all(x[1]["choices"][0]["finish_reason"] == "cancelled" for x in out if x[0] == 200), "running ones return what they had, waiting ones 499", [x[0] for x in out]); ok(not G.inflight and not G.agents and not G.sched.running and not G.sched.waiting, "nothing leaks", G.inflight, G.agents)
         s, r = await call("POST", "/v1/chat/completions", msg("x" * (G.MAX_BODY + 10)), K); ok(s == 413, "oversized request refused")
         r = await call.raw.get("/"); ok("frame-ancestors 'none'" in r.headers["content-security-policy"], "pages have a content security policy")
         s, r = await call("GET", "/v1/help", key=None); ok(s == 200 and "Tasks API" in r, "GET /v1/help returns the guide")

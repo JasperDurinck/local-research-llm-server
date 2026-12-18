@@ -12,6 +12,9 @@ import secrets
 import sqlite3
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
+
+import config as C
 
 ROOT = Path(__file__).resolve().parent.parent
 DB = ROOT / "data" / "accounts.db"
@@ -19,7 +22,10 @@ REG_TOKEN_FILE = Path.home() / ".config/local-llm/register_token"
 NAME = re.compile(r"^[a-z0-9][a-z0-9_.-]{1,39}$")
 DEFAULT_SETTINGS = {"allowed_models": ["lfm2.5-8b-a1b"], "registration_open": True, "max_keep_alive_min": 60,
                     "tool_hosts": [],           # "host:port" that accounts' own HTTP tools may call
-                    "max_requests": 4, "max_queued_jobs": 200}      # per non-admin account
+                    "max_requests": 4, "max_queued_jobs": 200, "tokens_per_day": 0,      # per non-admin account; 0 = no limit
+                    "log_days": 90, "log_content": False,      # request log: keep this long; also store prompts and answers?
+                    "sso": {"enabled": False, "label": "", "issuer": "", "client_id": "", "client_secret": "", "public_url": "",
+                            "allowed_domains": [], "create_accounts": True}}
 
 _db = None
 
@@ -46,9 +52,27 @@ def db():
                 request TEXT NOT NULL, result TEXT, error TEXT, attempts INTEGER NOT NULL DEFAULT 0,
                 created REAL NOT NULL, started REAL, finished REAL);
             CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status, created);
+            CREATE TABLE IF NOT EXISTS keys(hash TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL, account TEXT NOT NULL, label TEXT,
+                created REAL NOT NULL, last_used REAL);
+            CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY, account TEXT NOT NULL, created REAL NOT NULL, expires REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS requests(id INTEGER PRIMARY KEY AUTOINCREMENT, t REAL NOT NULL, day TEXT NOT NULL, account TEXT,
+                model TEXT, path TEXT, stream INTEGER, status INTEGER, prompt_tokens INTEGER, cached_tokens INTEGER, output_tokens INTEGER,
+                compute_s REAL, queue_s REAL, ttft_s REAL, total_s REAL, prefill_tps REAL, decode_tps REAL, error TEXT,
+                request TEXT, response TEXT);
+            CREATE INDEX IF NOT EXISTS requests_account ON requests(account, t);
+            CREATE INDEX IF NOT EXISTS requests_t ON requests(t);
             CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT NOT NULL);
         """)
         os.chmod(DB.parent, 0o700)                  # also covers the -wal / -shm files
+        have = {r["name"] for r in _db.execute("PRAGMA table_info(accounts)")}
+        for col in ("pw_hash TEXT", "email TEXT", "sso_sub TEXT", "limits TEXT"):
+            if col.split()[0] not in have:
+                _db.execute(f"ALTER TABLE accounts ADD COLUMN {col}")
+        _db.execute("CREATE UNIQUE INDEX IF NOT EXISTS accounts_sso ON accounts(sso_sub)")
+        if "pw_hash" not in have:                   # keys used to be one per account, in accounts.key_hash
+            for r in _db.execute("SELECT name, key_hash, created FROM accounts").fetchall():
+                _db.execute("INSERT OR IGNORE INTO keys(hash, id, account, label, created) VALUES(?,?,?,?,?)",
+                            (r["key_hash"], secrets.token_hex(4), r["name"], "first key", r["created"]))
     return _db
 
 
@@ -58,6 +82,8 @@ def _hash(key):
 
 def registration_token():
     """The token agents need to register; created on first use (mode 600)."""
+    if C.env().get("LLM_REGISTER_TOKEN"):
+        return C.env()["LLM_REGISTER_TOKEN"]
     if not REG_TOKEN_FILE.exists():
         REG_TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(REG_TOKEN_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -80,77 +106,223 @@ def set_settings(changes):
     return settings()
 
 
+def check_sso(new, old):
+    """Validate the admin's SSO settings; an omitted or masked secret keeps the stored one."""
+    fields = {"enabled": bool, "label": str, "issuer": str, "client_id": str, "client_secret": str, "public_url": str,
+              "allowed_domains": list, "create_accounts": bool}
+    if not isinstance(new, dict) or set(new) - set(fields) or not all(isinstance(v, fields[k]) for k, v in new.items()):
+        raise ValueError(f"sso takes {', '.join(fields)}")
+    s = {**old, **{k: v for k, v in new.items() if not (k == "client_secret" and v in ("", "***"))}}
+    s["issuer"], s["public_url"] = s.get("issuer", "").rstrip("/"), s.get("public_url", "").rstrip("/")
+    s["allowed_domains"] = [str(d).lower().lstrip("@").strip() for d in s.get("allowed_domains", []) if str(d).strip()]
+    if s.get("enabled"):
+        for k in ("issuer", "public_url"):
+            u = urlsplit(s[k])
+            if not (u.scheme == "https" or u.scheme == "http" and u.hostname in ("localhost", "127.0.0.1")) or not u.hostname:
+                raise ValueError(f"{k} must be an https address")
+        if not s.get("client_id"):
+            raise ValueError("client_id is required")
+    return s
+
+
+def public_settings():
+    s = settings()
+    sec = s["sso"].get("client_secret", "")
+    return {**s, "sso": {**s["sso"], "client_secret": sec if sec.startswith("env:") else "***" if sec else ""}}
+
+
+def check_settings(j, models):
+    """Validate access settings; raises ValueError. models: the known names."""
+    if not isinstance(j, dict) or set(j) - set(DEFAULT_SETTINGS):
+        raise ValueError(f"settings: {', '.join(DEFAULT_SETTINGS)}")
+    j = dict(j)
+    if "allowed_models" in j and not (isinstance(j["allowed_models"], list) and all(m in models for m in j["allowed_models"])):
+        raise ValueError(f"allowed_models must be a list of: {', '.join(models)}")
+    if "tool_hosts" in j:
+        if not isinstance(j["tool_hosts"], list) or not all(isinstance(h, str) and re.fullmatch(r"[A-Za-z0-9.-]+:\d{1,5}", h) for h in j["tool_hosts"]):
+            raise ValueError('tool_hosts must be a list of "host:port", for example 127.0.0.1:9000')
+        j["tool_hosts"] = [h.lower() for h in j["tool_hosts"]]
+    for k, lo, hi in (("max_requests", 1, 10000), ("max_queued_jobs", 1, 100000), ("tokens_per_day", 0, 10**12), ("log_days", 1, 3650), ("max_keep_alive_min", 0, 100000)):
+        if k in j and (isinstance(j[k], bool) or not isinstance(j[k], int) or not lo <= j[k] <= hi):
+            raise ValueError(f"{k} must be a whole number from {lo} to {hi}")
+    for k in ("registration_open", "log_content"):
+        if k in j and not isinstance(j[k], bool):
+            raise ValueError(f"{k} must be true or false")
+    if "sso" in j:
+        j["sso"] = check_sso(j["sso"], settings()["sso"])
+    return j
+
+
+def check_limits(lim):
+    lim = lim or {}
+    if not isinstance(lim, dict) or set(lim) - {"max_requests", "tokens_per_day", "models"}:
+        raise ValueError("limits takes max_requests, tokens_per_day, models")
+    for k in ("max_requests", "tokens_per_day"):
+        if k in lim and (isinstance(lim[k], bool) or not isinstance(lim[k], int) or lim[k] < 0):
+            raise ValueError(f"{k} must be a whole number")
+    if "models" in lim and not (isinstance(lim["models"], list) and all(isinstance(m, str) for m in lim["models"])):
+        raise ValueError("models must be a list of names")
+    return lim
+
+
 # ---------- accounts ----------
-def lookup(key):
-    """Account dict for an API key, or None. Disabled accounts are refused."""
-    if not key:
-        return None
-    r = db().execute("SELECT name, role, disabled FROM accounts WHERE key_hash=?", (_hash(key),)).fetchone()
-    if r is None or r["disabled"]:
-        return None
-    return {"name": r["name"], "role": r["role"]}
+def _acc(name):
+    r = db().execute("SELECT name, role, disabled, limits FROM accounts WHERE name=?", (name,)).fetchone()
+    return None if r is None or r["disabled"] else {"name": r["name"], "role": r["role"], "limits": json.loads(r["limits"] or "{}")}
 
 
 def account(name):
-    """Like lookup(), by name: for work that runs after the request (jobs)."""
-    if name == "admin":
-        return {"name": "admin", "role": "admin"}
-    d = get(name)
-    return {"name": name, "role": d["role"]} if d and not d["disabled"] else None
+    """{"name", "role", "limits"} of an active account, or None. "admin" is the holder of the master key."""
+    return {"name": "admin", "role": "admin", "limits": {}} if name == "admin" else _acc(name)
 
 
-def touch(name):
+def lookup(key):
+    """The account of an API key, or None. Disabled accounts are refused."""
+    r = db().execute("SELECT account FROM keys WHERE hash=?", (_hash(key),)).fetchone() if key else None
+    return _acc(r["account"]) if r else None
+
+
+def touch(name, key=None):
     db().execute("UPDATE accounts SET last_used=? WHERE name=?", (time.time(), name))
+    if key:
+        db().execute("UPDATE keys SET last_used=? WHERE hash=?", (time.time(), _hash(key)))
 
 
-def create(name, role="user", note=None):
-    """Returns the new key (shown once). Raises ValueError for a bad or taken name."""
+def key_create(name, label="key"):
+    key = "llm_" + secrets.token_urlsafe(32)
+    db().execute("INSERT INTO keys(hash, id, account, label, created) VALUES(?,?,?,?,?)", (_hash(key), secrets.token_hex(4), name, label, time.time()))
+    return key
+
+
+def key_list(name):
+    return [dict(r) for r in db().execute("SELECT id, label, created, last_used FROM keys WHERE account=? ORDER BY created", (name,))]
+
+
+def key_delete(name, kid):
+    return db().execute("DELETE FROM keys WHERE account=? AND id=?", (name, kid)).rowcount > 0
+
+
+# passwords: scrypt with a random salt
+def _scrypt(pw, salt):
+    return hashlib.scrypt(pw.encode(), salt=salt, n=2**14, r=8, p=1).hex()
+
+
+def _pw_check(pw):
+    if not isinstance(pw, str) or not 10 <= len(pw) <= 200:
+        raise ValueError("a password needs 10 to 200 characters")
+    return pw
+
+
+def password_set(name, pw):
+    salt = secrets.token_bytes(16)
+    db().execute("UPDATE accounts SET pw_hash=? WHERE name=?", (salt.hex() + ":" + _scrypt(_pw_check(pw), salt), name))
+
+
+def has_password(name):
+    r = db().execute("SELECT pw_hash FROM accounts WHERE name=?", (name,)).fetchone()
+    return bool(r and r["pw_hash"])
+
+
+def password_ok(name, pw):
+    """Takes equally long for unknown names, so names cannot be guessed from the timing."""
+    r = db().execute("SELECT pw_hash, disabled FROM accounts WHERE name=?", (name,)).fetchone()
+    salt, _, want = ((r["pw_hash"] if r else None) or "00" * 16 + ":").partition(":")
+    good = secrets.compare_digest(_scrypt(pw[:200], bytes.fromhex(salt)), want or "-")
+    return good and not r["disabled"]
+
+
+# browser sessions
+def session_create(name, days):
+    tok, now = secrets.token_urlsafe(32), time.time()
+    db().execute("DELETE FROM sessions WHERE expires < ?", (now,))
+    db().execute("INSERT INTO sessions(hash, account, created, expires) VALUES(?,?,?,?)", (_hash(tok), name, now, now + days * 86400))
+    return tok
+
+
+def session_lookup(tok):
+    r = db().execute("SELECT account FROM sessions WHERE hash=? AND expires > ?", (_hash(tok), time.time())).fetchone()
+    return account(r["account"]) if r else None
+
+
+def session_delete(tok):
+    db().execute("DELETE FROM sessions WHERE hash=?", (_hash(tok),))
+
+
+def sessions_delete(name):
+    db().execute("DELETE FROM sessions WHERE account=?", (name,))
+
+
+def by_sso(sub):
+    r = db().execute("SELECT name FROM accounts WHERE sso_sub=?", (sub,)).fetchone()
+    return r["name"] if r else None
+
+
+def has_admin():
+    return db().execute("SELECT 1 FROM accounts WHERE role='admin' AND disabled=0").fetchone() is not None
+
+
+def create(name, role="user", note=None, password=None, email=None, sso_sub=None, with_key=True):
+    """Returns the first API key (shown once). Raises ValueError for a bad or taken name."""
     if not NAME.match(name or "") or name == "admin":
         raise ValueError("account names: 2-40 characters, a-z 0-9 _ . - (starting with a letter or digit), not 'admin'")
     if role not in ("user", "admin"):
         raise ValueError('role must be "user" or "admin"')
-    key = "llm_" + secrets.token_urlsafe(32)
+    if password:
+        _pw_check(password)
     try:
-        db().execute("INSERT INTO accounts(name, role, key_hash, note, created) VALUES(?, ?, ?, ?, ?)",
-                     (name, role, _hash(key), note, time.time()))
+        db().execute("INSERT INTO accounts(name, role, key_hash, note, email, sso_sub, created) VALUES(?,?,?,?,?,?,?)",
+                     (name, role, secrets.token_hex(32), str(note)[:200] if note else None, str(email)[:200] if email else None, sso_sub, time.time()))
     except sqlite3.IntegrityError:
         raise ValueError(f"account {name!r} already exists") from None
-    return key
+    if password:
+        password_set(name, password)
+    return key_create(name, "first key") if with_key else None
 
 
 def rotate(name):
-    key = "llm_" + secrets.token_urlsafe(32)
-    n = db().execute("UPDATE accounts SET key_hash=? WHERE name=?", (_hash(key), name)).rowcount
-    return key if n else None
+    """One new key instead of all existing ones; also ends the browser sessions."""
+    if get(name) is None:
+        return None
+    db().execute("DELETE FROM keys WHERE account=?", (name,))
+    sessions_delete(name)
+    return key_create(name, "new key")
 
 
 def update(name, **fields):
-    allowed = {k: v for k, v in fields.items() if k in ("role", "disabled", "note")}
-    if "role" in allowed and allowed["role"] not in ("user", "admin"):
+    bad = set(fields) - {"role", "disabled", "note", "limits", "password"}
+    if bad:
+        raise ValueError(f"cannot change {sorted(bad)}")
+    if "role" in fields and fields["role"] not in ("user", "admin"):
         raise ValueError('role must be "user" or "admin"')
-    for k, v in allowed.items():
-        db().execute(f"UPDATE accounts SET {k}=? WHERE name=?", (int(v) if k == "disabled" else v, name))
+    if "limits" in fields:
+        fields["limits"] = json.dumps(check_limits(fields["limits"]))
+    if "password" in fields:
+        password_set(name, fields.pop("password"))
+        sessions_delete(name)
+    for k, v in fields.items():
+        db().execute(f"UPDATE accounts SET {k}=? WHERE name=?", (int(bool(v)) if k == "disabled" else v, name))
     return get(name)
 
 
 def get(name):
-    r = db().execute("SELECT name, role, note, created, disabled, last_used FROM accounts WHERE name=?", (name,)).fetchone()
-    return dict(r) if r else None
+    r = db().execute("SELECT name, role, note, email, created, disabled, last_used, limits FROM accounts WHERE name=?", (name,)).fetchone()
+    return {**dict(r), "limits": json.loads(r["limits"] or "{}")} if r else None
 
 
 def list_accounts():
-    rows = db().execute("""SELECT a.name, a.role, a.note, a.created, a.disabled, a.last_used,
+    rows = db().execute("""SELECT a.name, a.role, a.note, a.email, a.created, a.disabled, a.last_used, a.limits, a.sso_sub IS NOT NULL AS sso,
                                   (SELECT COUNT(*) FROM chats c WHERE c.account=a.name) AS chats
                            FROM accounts a ORDER BY a.created""")
-    return [dict(r) for r in rows]
+    return [{**dict(r), "limits": json.loads(r["limits"] or "{}")} for r in rows]
 
 
 def delete(name):
     """Removes the account and its chats. Its task files are removed by the caller."""
     d = db()
     d.execute("DELETE FROM messages WHERE chat IN (SELECT id FROM chats WHERE account=?)", (name,))
-    for t in ("chats", "items", "jobs"):
+    for t in ("chats", "items", "jobs", "keys", "sessions"):
         d.execute(f"DELETE FROM {t} WHERE account=?", (name,))
+    d.execute("UPDATE requests SET request=NULL, response=NULL WHERE account=?", (name,))       # the usage numbers stay
     return d.execute("DELETE FROM accounts WHERE name=?", (name,)).rowcount > 0
 
 
@@ -309,3 +481,69 @@ def jobs_recover():
 
 def jobs_prune(days=7):
     db().execute("DELETE FROM jobs WHERE finished IS NOT NULL AND finished < ?", (time.time() - days * 86400,))
+
+
+# ---------- request log and usage ----------
+LOG = ("t", "day", "account", "model", "path", "stream", "status", "prompt_tokens", "cached_tokens", "output_tokens", "compute_s", "queue_s",
+       "ttft_s", "total_s", "prefill_tps", "decode_tps", "error", "request", "response")
+
+
+def today():
+    return time.strftime("%Y-%m-%d")
+
+
+def log_request(rec):
+    db().execute(f"INSERT INTO requests({', '.join(LOG)}) VALUES({', '.join('?' * len(LOG))})", [rec.get(k) for k in LOG])
+
+
+def log_prune():
+    db().execute("DELETE FROM requests WHERE t < ?", (time.time() - settings()["log_days"] * 86400,))
+
+
+def log_list(account=None, limit=100, before=None, errors=False, model=None):
+    """Newest first, without prompt or answer text."""
+    q, a = "SELECT id, " + ", ".join(k for k in LOG if k not in ("request", "response")) + ", request IS NOT NULL AS has_text FROM requests WHERE 1=1", []
+    for cond, v in (("account=?", account), ("id<?", before), ("model=?", model)):
+        if v is not None:
+            q += " AND " + cond; a.append(v)
+    if errors:
+        q += " AND status<>200"
+    return [dict(r) for r in db().execute(q + " ORDER BY id DESC LIMIT ?", (*a, min(int(limit), 1000)))]
+
+
+def log_get(account, rid):
+    """One entry with its text: only for the account that made the request."""
+    r = db().execute("SELECT * FROM requests WHERE id=? AND account=?", (rid, account)).fetchone()
+    return dict(r) if r else None
+
+
+def usage(by, days=30, account=None):
+    """Totals per day, account, model or path."""
+    if by not in ("day", "account", "model", "path"):
+        raise ValueError("by must be day, account, model or path")
+    q = f"""SELECT {by} AS key, COUNT(*) AS requests, SUM(status<>200) AS errors, SUM(prompt_tokens) AS prompt_tokens,
+            SUM(cached_tokens) AS cached_tokens, SUM(output_tokens) AS output_tokens, SUM(compute_s) AS compute_s FROM requests WHERE t > ?"""
+    a = [time.time() - days * 86400]
+    if account is not None:
+        q += " AND account=?"; a.append(account)
+    return [{**dict(r), **{k: r[k] or 0 for k in ("errors", "prompt_tokens", "cached_tokens", "output_tokens", "compute_s")}}
+            for r in db().execute(q + f" GROUP BY {by} ORDER BY " + ("key" if by == "day" else "requests DESC"), a)]
+
+
+def tokens_today(account):
+    """Tokens the model really processed today: new prompt tokens plus output."""
+    return db().execute("SELECT COALESCE(SUM(COALESCE(prompt_tokens,0)+COALESCE(output_tokens,0)),0) FROM requests WHERE account=? AND day=? AND t > ?",
+                        (account, today(), time.time() - 90000)).fetchone()[0]
+
+
+def import_old_log(path):
+    """Once: requests logged to a file before the database had them."""
+    if not path.exists() or db().execute("SELECT 1 FROM requests LIMIT 1").fetchone():
+        return
+    for line in path.read_text().splitlines():
+        try:
+            r = json.loads(line)
+            log_request({**r, "t": r["t_start"], "day": time.strftime("%Y-%m-%d", time.localtime(r["t_start"])), "output_tokens": r.get("completion_tokens"),
+                         "stream": int(bool(r.get("stream")))})
+        except (ValueError, KeyError):
+            continue

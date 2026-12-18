@@ -2,24 +2,24 @@
 # backend.sh [name]: start llama-server now (detached, pinned, 127.0.0.1 only, API key) and wait for /health.
 # Internal: the gateway calls this when a request needs a model (and first unloads others if RAM is short).
 # Use serve.sh / load.sh instead. Other loaded models keep running; the same model is restarted.
-# Without a name, loads MODEL (the default) from config.env. Port: port_of (common.sh), recorded in run/models/.
+# Without a name, loads MODEL (the default) from config.env. The first free port from BACKEND_PORT is used and recorded in run/models/.
 set -euo pipefail
 . "$(dirname "$0")/common.sh"
-. "$ROOT/config.env"
 MEM_CAP_GB=${MEM_CAP_GB:-20}
 name="${1:-$MODEL}"
 file=$(toml "$name" file); gguf="$ROOT/models/$file"
 [ -f "$gguf" ] || { echo "missing $gguf: run scripts/fetch.sh $name"; exit 1; }
-[ -f "$KEYFILE" ] || { echo "missing API key $KEYFILE"; exit 1; }
+[ -s "$BKEYFILE" ] || { echo "missing $BKEYFILE: start the gateway first"; exit 1; }
 # per-model overrides from models.toml (parallel, ctx_per_slot, extra_args); config.env gives the defaults
 v=$(toml "$name" parallel);     [ -n "$v" ] && PARALLEL=$v
 v=$(toml "$name" ctx_per_slot); [ -n "$v" ] && CTX_PER_SLOT=$v
 MODEL_ARGS=$(toml "$name" extra_args)
+v=$(toml "$name" device); [ -n "$v" ] && DEVICE=$v
 v=$(toml "$name" chat_template); [ -n "$v" ] && MODEL_ARGS="$MODEL_ARGS --chat-template-file $ROOT/$v"
 mkdir -p "$ROOT/logs" "$RUNM"
-port=$(port_of "$name")
 
 "$ROOT/scripts/stop.sh" "$name" >/dev/null 2>&1 || true
+port=$(python3 "$ROOT/gateway/config.py" port)
 
 # RAM check: file size + 2 GB margin (KV cache, buffers) must be available now (other projects use RAM too),
 # and together with the models already loaded it must fit under MEM_CAP_GB (config.env; memguard.sh enforces
@@ -35,24 +35,33 @@ fi
 if [ "$need_kb" -gt "$avail_kb" ]; then
   echo "refused: not enough free RAM for $name: needs ~$((need_kb/1024)) MB, only $((avail_kb/1024)) MB available (other projects are using the rest). Free memory or use a smaller model."; exit 1
 fi
-if ss -ltn | awk '{print $4}' | grep -q ":$port\$"; then echo "port $port is in use"; exit 1; fi
+
+# the only place where cpu and gpu differ: which binary, and where the weights go
+case "$DEVICE" in
+  gpu) server="$BIN/llama-server-gpu"; DEV_ARGS="-ngl $GPU_LAYERS"
+       [ -x "$server" ] || { echo "no GPU build: run scripts/build.sh gpu"; exit 1; }
+       free_mb=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | sort -n | tail -1)
+       if [ "$GPU_LAYERS" -ge 99 ] && [ -n "$free_mb" ] && [ $((need_kb/1024)) -gt "$free_mb" ]; then
+         echo "refused: $name needs ~$((need_kb/1024)) MB of GPU memory, $free_mb MB is free"; exit 1; fi;;
+  *)   server="$BIN/llama-server"; DEV_ARGS="";;
+esac
 
 log="$ROOT/logs/$name.log"
 # shellcheck disable=SC2086
-setsid nohup taskset -c "$CORES" "$BIN/llama-server" \
+setsid nohup nice -n "${NICE:-0}" taskset -c "$CORES" "$server" \
   -m "$gguf" --alias "$name" \
-  --host "$HOST" --port "$port" --api-key-file "$KEYFILE" \
+  --host 127.0.0.1 --port "$port" --api-key-file "$BKEYFILE" \
   -t "$THREADS" -tb "$THREADS" \
-  --parallel "$PARALLEL" -c $((PARALLEL * CTX_PER_SLOT)) \
+  --parallel "$PARALLEL" -b "${BATCH:-512}" -ub "${BATCH:-512}" -c $((PARALLEL * CTX_PER_SLOT)) \
   --jinja --metrics --no-webui \
-  $EXTRA_ARGS $MODEL_ARGS > "$log" 2>&1 < /dev/null &
+  --cache-ram "${CACHE_RAM_MB:-1024}" $DEV_ARGS $EXTRA_ARGS $MODEL_ARGS > "$log" 2>&1 < /dev/null &
 pid=$!
-echo "$pid" > "$RUNM/$name.pid"; echo "$port" > "$RUNM/$name.port"
+echo "$pid" > "$RUNM/$name.pid"; echo "$port" > "$RUNM/$name.port"; echo "$PARALLEL" > "$RUNM/$name.slots"
 setsid nohup "$ROOT/scripts/memguard.sh" "$MEM_CAP_GB" "$ROOT/logs/memguard.log" >/dev/null 2>&1 < /dev/null &
 
 LOAD_TIMEOUT_S=${LOAD_TIMEOUT_S:-360}
 for i in $(seq 1 "$LOAD_TIMEOUT_S"); do
-  if curl -fsS -o /dev/null "http://$HOST:$port/health" 2>/dev/null; then
+  if curl -fsS -o /dev/null "http://127.0.0.1:$port/health" 2>/dev/null; then
     echo "loaded $name on port $port, cores $CORES ($THREADS threads, $PARALLEL slots x $CTX_PER_SLOT ctx); log: $log"; exit 0
   fi
   kill -0 "$pid" 2>/dev/null || { echo "llama-server exited; see $log"; tail -5 "$log"; exit 1; }

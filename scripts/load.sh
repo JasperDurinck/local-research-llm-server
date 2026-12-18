@@ -4,4 +4,4 @@ set -euo pipefail
 . "$(dirname "$0")/common.sh"
 body='{}'; [ -n "${1:-}" ] && body="{\"model\": \"$1\"}"
 for i in $(seq 1 20); do curl -fsS -o /dev/null "http://$HOST:$GATEWAY_PORT/healthz" 2>/dev/null && break; sleep 0.5; done
-curl -sS -X POST "http://$HOST:$GATEWAY_PORT/admin/load" -H "Authorization: Bearer $(cat "$KEYFILE")" -d "$body"; echo
+curl -sS -X POST "http://$HOST:$GATEWAY_PORT/admin/load" -H "Authorization: Bearer $(master_key)" -d "$body"; echo

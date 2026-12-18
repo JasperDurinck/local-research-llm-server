@@ -9,6 +9,6 @@ case "${1:-}" in
   low)  cores=6-7; threads=2;;
   *) echo "usage: mode.sh full|low"; exit 1;;
 esac
-sed -i -e "s/^MODE=[^ ]*/MODE=$1/" -e "s/^CORES=[^ ]*/CORES=$cores/" -e "s/^THREADS=[^ ]*/THREADS=$threads/" "$ROOT/config.env"
+python3 "$ROOT/gateway/config.py" set CORES "$cores"; python3 "$ROOT/gateway/config.py" set THREADS "$threads"
 "$ROOT/scripts/stop.sh"
 echo "mode $1: cores $cores, $threads threads (applies when the model is next loaded)"
