@@ -66,6 +66,14 @@ function swap(el,...kids){const y=el.scrollTop;el.replaceChildren(...kids.flat(9
 const finds=(text,q)=>q.toLowerCase().split(/\s+/).every(w=>text.toLowerCase().includes(w));
 const pausedText=p=>'Paused: '+p.why+'. It goes on by itself.';
 function field(label,help,control){return h('div',{class:'field'},h('div',null,h('div',null,label),help&&h('div',{class:'help'},help)),h('div',null,control))}
+// a list to search in, about five rows high: items have name and description, row(item) draws one; nothing is shown if there are none.
+// Rows that do not match are only hidden, so what is ticked in them stays ticked.
+function picker(items,row,none){const rows=items.map(i=>[i,row(i)]),empty=h('p',{class:'muted smalltext',hidden:true,style:'padding:10px 12px;margin:0'},'Nothing found.'),n=h('span',{class:'muted smalltext'}),list=h('div',{class:'choices'},rows.map(r=>r[1]),empty),
+ q=h('input',{type:'search',placeholder:'Search tools','aria-label':'Search tools',onkeydown:e=>{if(e.key==='Enter')e.preventDefault()},oninput:()=>{let k=0;for(const [i,e] of rows){e.hidden=!finds((i.name+' '+i.set+' '+(i.host||'')+' '+i.description).replace(/_/g,' '),q.value);k+=!e.hidden}empty.hidden=k>0;list.scrollTop=0;count()}}),
+ count=()=>{const on=list.querySelectorAll('input:checked').length,k=rows.filter(r=>!r[1].hidden).length;n.textContent=(k<rows.length?k+' of ':'')+rows.length+(rows.length===1?' tool':' tools')+(on?', '+on+' on':'')};list.addEventListener('change',count);count();
+ return {box:items.length?h('div',{class:'picker'},h('div',{class:'row'},q,n),list):none}}
+// a larger window over the page, with an exit button that stays in the corner while you scroll
+function popup(...k){const x=h('button',{type:'button',class:'plain exit','aria-label':'Close this window',title:'Close (Esc)',onclick:()=>d.close()},'✕'),d=h('dialog',{class:'wide'},x,...k);d.onclose=()=>d.remove();document.body.append(d);d.showModal();(d.querySelector('input:not([disabled]),textarea,select')||x).focus();return d}
 function showSecret(title,secret,note){const d=h('dialog',null,h('h2',null,title),h('p',{class:'muted'},note||'Copy it now. It is shown only once.'),h('pre',null,secret),h('div',{class:'row'},h('button',{class:'primary',onclick:()=>{navigator.clipboard&&navigator.clipboard.writeText(secret).then(()=>toast('Copied'))}},'Copy'),h('button',{onclick:()=>{d.close();d.remove()}},'Close')));document.body.append(d);d.showModal()}
 function ask(title,text,yes){return new Promise(res=>{const d=h('dialog',null,h('h2',null,title),h('p',{class:'muted'},text),h('div',{class:'row'},h('button',{class:'primary',onclick:()=>end(true)},yes),h('button',{onclick:()=>end(false)},'Cancel')));const end=v=>{d.close();d.remove();res(v)};d.oncancel=()=>end(false);document.body.append(d);d.showModal()})}
 // a table. Long ones scroll in their own box, with the heading in view, and get a search field (o.find false: the page has its own)
