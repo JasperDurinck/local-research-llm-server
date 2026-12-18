@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""llmctl: control a local-llm-server server from a terminal. One file, standard library only: copy it anywhere.
+"""llmctl: control a local-research-llm-server from a terminal. One file, standard library only: copy it anywhere.
 
   llmctl.py status                                what is loaded, running and waiting
   llmctl.py get /admin/machine                    any call: get, post, put, patch, delete PATH [JSON]

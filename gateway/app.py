@@ -1824,7 +1824,7 @@ async def page(request):
     if name not in PAGES:
         return Response("not found", status_code=404)
     s, text = A.settings(), (ROOT / "web" / f"{name or 'home'}.html").read_text()
-    text = text.replace("{{site}}", html.escape(s["site_name"] or "local-llm-server")).replace("{{about}}", html.escape(s["site_text"]))
+    text = text.replace("{{site}}", html.escape(s["site_name"] or "local-research-llm-server")).replace("{{about}}", html.escape(s["site_text"]))
     return Response(text, media_type="text/html", headers={
         "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
         # only our own script files run, nothing is loaded from or sent to other sites, and no site can frame the page

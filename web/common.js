@@ -1,6 +1,6 @@
 // Shared by every page: theme, API calls, the sidebar and small helpers. The session is an HttpOnly cookie, so no
 // script ever holds a key. Text from the server is only put on the page as text (h), never as HTML.
-const SITE=document.documentElement.dataset.site||'local-llm-server',ABOUT=document.documentElement.dataset.about; // set by an admin: Settings, Name
+const SITE=document.documentElement.dataset.site||'local-research-llm-server',ABOUT=document.documentElement.dataset.about; // set by an admin: Settings, Name
 const $=id=>document.getElementById(id);
 const theme=localStorage.getItem('llm_theme'); if(theme)document.documentElement.dataset.theme=theme;
 function h(tag,props,...kids){const e=document.createElement(tag);
