@@ -117,6 +117,15 @@ def chat(messages, json_schema=None, tools=None, reasoning=False, **kw):
     return content
 
 
+def call(method, path, body=None, timeout=600):
+    """Any endpoint of the API guide: call("POST", "/v1/jobs", {...}). Returns the JSON; raises RuntimeError with the message."""
+    r = _http().request(method, path, json=body, timeout=timeout)
+    j = r.json()
+    if r.status_code >= 400:
+        raise RuntimeError(f"{r.status_code}: {(j.get('error') or {}).get('message') if isinstance(j.get('error'), dict) else j}")
+    return j
+
+
 def _admin(method, path, body=None):
     r = _http().request(method, path, json=body)
     if r.status_code != 200:

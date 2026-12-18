@@ -21,7 +21,7 @@ from pathlib import Path
 
 import httpx
 from starlette.applications import Starlette
-from starlette.responses import JSONResponse, Response, StreamingResponse, FileResponse
+from starlette.responses import JSONResponse, Response, StreamingResponse, FileResponse, RedirectResponse
 from starlette.routing import Route, Mount
 from starlette.staticfiles import StaticFiles
 
@@ -1312,7 +1312,7 @@ async def admin_models(request):
                          "models": [{"name": k, "params": v.get("params"), "size_gb": v.get("size_gb"),
                                      "chat": v.get("chat", True), "reasoning": v.get("reasoning", "toggle"),
                                      "max_tokens": v.get("max_tokens"), "notes": v.get("notes"), "licence": v.get("licence"), "repo": v.get("repo"),
-                                     "parallel": v.get("parallel"), "ctx_per_slot": v.get("ctx_per_slot") or int(_cfg_float("CTX_PER_SLOT", 8192)),
+                                     "own": {x: v.get(x) for x in C.MODEL_FIELDS}, "ctx_per_slot": v.get("ctx_per_slot") or int(_cfg_float("CTX_PER_SLOT", 8192)),
                                      "device": _device(k), "added": bool(v.get("added")), "download": H.view(k) if _admin(acc) else None,
                                      "allowed": k in A.settings()["allowed_models"],
                                      "on_disk": (ROOT / "models" / v["file"]).exists(), "loaded": k in loaded}
@@ -1657,15 +1657,20 @@ async def healthz(request):
                          "loaded": [m["model"] for m in s["loaded"]]})
 
 
+PAGES = {"", "login", "chat", "models", "usage", "status", "settings"}
+
+
 async def page(request):
-    name = request.path_params.get("name", "chat")
-    if name not in ("chat", "dashboard"):
+    name = request.path_params.get("name", "")
+    if name == "dashboard":                           # its name in earlier versions
+        return RedirectResponse("/status")
+    if name not in PAGES:
         return Response("not found", status_code=404)
-    return FileResponse(ROOT / "web" / f"{name}.html", headers={
+    return FileResponse(ROOT / "web" / f"{name or 'home'}.html", headers={
         "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
-        # no foreign scripts, images or connections, and no framing: text in an answer cannot carry the key away
-        "Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
-                                   "img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"})
+        # only our own script files run, nothing is loaded from or sent to other sites, and no site can frame the page
+        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                                   "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"})
 
 
 @contextlib.asynccontextmanager

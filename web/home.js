@@ -1,0 +1,13 @@
+(async()=>{const me=await LLM.start('/'),admin=me.role==='admin',p=$('page'),st=h('div'),u=h('div');
+ p.append(h('h1',null,'Hello, '+me.name),h('p',{class:'muted'},'Language models running on this machine, for people and for programs.'),st,
+  h('div',{class:'grid'},[['/chat','Chat','Talk to a model, try prompts and tools.'],['/models','Models',admin?'Download, load and configure models.':'What you can use, and what is loaded now.'],['/usage','Usage','Requests and tokens over time.'],
+   ...(admin?[['/settings#accounts','Accounts','People, projects, limits and access.'],['/settings#machine','Machine','Cores, memory, queue and background jobs.']]:[]),['/settings#keys','API keys','For your own programs.']].map(([a,t,d])=>h('a',{class:'card',href:a},h('h2',null,t),h('div',{class:'muted'},d)))),u,
+  h('div',{class:'card'},h('h2',null,'Use it from code'),h('p',{class:'muted'},'It speaks the OpenAI API, so most libraries work as they are. Use the model "fake" to test your code without waiting for a real one.'),
+   h('pre',null,h('code',null,`from openai import OpenAI\nclient = OpenAI(base_url="${location.origin}/v1", api_key="YOUR_KEY")\nr = client.chat.completions.create(model="${me.models.find(m=>m!=='fake')||'fake'}", messages=[{"role": "user", "content": "Hello"}])\nprint(r.choices[0].message.content)`)),h('a',{href:'/v1/help',target:'_blank'},'Full API guide')));
+ if(me.built_in_admin)p.insertBefore(h('div',{class:'notice'},'You are signed in with the master key. Create a personal admin account with a password: sign out, then choose "Create an account" and use the master key as the token.'),st);
+ LLM.poll(async()=>{const s=await LLM.get('/admin/state'),t=s.turn;const l=s.loaded.filter(m=>m.state==='ready');
+  st.replaceChildren(h('div',{class:'card row between'},h('div',null,h('b',null,s.state==='starting'?'Loading '+s.model+'…':l.length?l.map(m=>m.model).join(', ')+(l.length>1?' are loaded':' is loaded'):'No model is loaded'),
+   h('div',{class:'muted smalltext'},l.length||s.state==='starting'?`${t.running} running, ${t.waiting} waiting`:'The first request loads one; that takes a moment.')),h('a',{href:'/models'},'Models')))},4000);
+ const d=await LLM.get('/v1/usage?days=30'),sum=k=>d.by_day.reduce((a,x)=>a+x[k],0);
+ u.append(h('div',{class:'grid'},[['Requests, 30 days',fmt(sum('requests'))],['Tokens written',fmt(sum('output_tokens'))],['Compute time',dur(sum('compute_s'))],...(me.limits.tokens_per_day?[['Tokens left today',fmt(Math.max(0,me.limits.tokens_per_day-me.limits.tokens_today))]]:[])].map(([t,v])=>h('div',{class:'card'},h('div',{class:'muted smalltext'},t),h('div',{class:'big'},v)))));
+})();
