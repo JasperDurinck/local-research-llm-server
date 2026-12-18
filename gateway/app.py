@@ -570,7 +570,7 @@ def _begin(path, stream=False, keep=None, account=None, priority=1, text=None):
     inflight[counter] = {"start": time.time(), "path": path, "stream": stream, "active": False, "keep_alive": keep,
                          "account": account, "priority": 2 if path == "/v1/jobs" else priority}
     if text:                                  # the start of a conversation identifies it, to find its copy again
-        head = json.dumps(text[:2], ensure_ascii=False) if isinstance(text, list) else text[:800] if isinstance(text, str) else repr(text)[:800]
+        head = json.dumps(text[:next((i for i, m in enumerate(text) if m.get("role") == "user"), 0) + 1], ensure_ascii=False) if isinstance(text, list) else text[:800] if isinstance(text, str) else repr(text)[:800]
         inflight[counter]["sticky"] = hash((account, head))
     if text is not None and A.settings()["log_content"]:
         inflight[counter].update(request=text if isinstance(text, str) else json.dumps(text, ensure_ascii=False), response="")
@@ -855,7 +855,8 @@ def _tool_names(spec, messages, acc):
         extra = {**P.custom_tools(acc), **P.agent_tool(acc)}
         first = set(T.select(spec, texts[:1], extra))
         known = set(first)
-        if any(n in first for n in out):
+        out.none_first = bool(out) and not any(n in first for n in out)
+        if out:
             for i in range(1, len(texts)):
                 new = [n for n in T.select(spec, texts[:i + 1], extra) if n not in known]
                 known.update(new)
@@ -866,27 +867,33 @@ def _tool_names(spec, messages, acc):
 
 @functools.lru_cache(maxsize=32)
 def _late_ok(template, mtime):
-    return "late_tools" in (ROOT / template).read_text()
+    t = (ROOT / template).read_text()
+    return "late_tools" in t, "late_tools_only" in t
 
 
-def _places_tools(model):
+def _places_tools(model, only=False):
+    """Does the template leave later tools out of its list? only: also when that leaves no tools in the list at all."""
     t = _models().get(model, {}).get("chat_template")
-    return bool(t) and (ROOT / t).exists() and _late_ok(t, (ROOT / t).stat().st_mtime)
+    return bool(t) and (ROOT / t).exists() and _late_ok(t, (ROOT / t).stat().st_mtime)[only]
 
 
 def _tool_body(body, names, extra):
-    """Request body with the tool definitions and the rules for using them added to the system prompt."""
+    """Request body with the tool definitions."""
     b = {**body, "stream": True, "cache_prompt": True, "timings_per_token": True}
     if not names:
         return b
     b["tools"] = [T.schema(n, extra) for n in names]
-    msgs = list(b["messages"])
+    return b
+
+
+def _with_note(msgs):
+    """The rules for using tools, in the system prompt."""
+    msgs = list(msgs)
     if msgs and msgs[0].get("role") == "system" and isinstance(msgs[0].get("content"), str):
         msgs[0] = {**msgs[0], "content": msgs[0]["content"].rstrip() + "\n\n" + T.NOTE}
     else:
         msgs.insert(0, {"role": "system", "content": T.NOTE})
-    b["messages"] = msgs
-    return b
+    return msgs
 
 
 def _guard(acc, own=None):
@@ -906,7 +913,7 @@ async def _agent(acc, path, body, names, want, keep, client_id=None, priority=1,
     whatever text came before it belongs to those messages, not to the answer. Failures yield {"error": ...}."""
     chain = chain or P.Chain(acc)             # agents calling agents: shared depth and budget
     extra = {**P.custom_tools(acc), **P.agent_tool(acc, chain)}
-    late = getattr(names, "late", {})
+    late, only = getattr(names, "late", {}), getattr(names, "none_first", False)
     names = [n for n in names if n != "ask_agent" or n in extra]
     late = {i: [n for n in l if n in names] for i, l in late.items()}
     body = dict(body)
@@ -948,8 +955,11 @@ async def _agent(acc, path, body, names, want, keep, client_id=None, priority=1,
             want = model
             if step == 0:
                 _think_off(model, body)
-                if late and _places_tools(model):     # later tools are described where they came up, so the cached start stays valid
-                    plain = T.place(plain, late, extra)
+                placing = any(late.values()) and _places_tools(model, only)
+                if names and not (placing and only):
+                    plain = _with_note(plain)
+                if placing:     # later tools are described where they came up, so the cached start stays valid
+                    plain = T.place(plain, late, extra, note=only)
                     body["chat_template_kwargs"] = {**(body.get("chat_template_kwargs") or {}), "late_tools": [n for l in late.values() for n in l]}
                 body["messages"] = plain[:-1] + [{**plain[-1], "content": plain[-1]["content"] + T.MUST.format(must)}] if must else plain      # the hint: first step only
             text, think, calls, finish, timings, usage, ttft = "", "", {}, None, None, None, None
@@ -1153,9 +1163,9 @@ async def tools_list(request):
     acc = request.state.acc
     extra, p = {**P.custom_tools(acc), **P.agent_tool(acc)}, Pol.of(acc)
     cat = {n: t for n, t in {**T.TOOLS, **extra}.items() if Pol.may_use(p, n)}
-    names = [n for n, _ in T.search(q, extra=extra) if n in cat] if q else list(cat)
+    names = [n for n in T.pick(q, extra) if n in cat] if q else list(cat)
     return JSONResponse({"sets": {s: [n for n, t in cat.items() if t["set"] == s] for s in sorted({t["set"] for t in cat.values()})},
-                         "always": T.ALWAYS, "tools": [
+                         "always": [], "tools": [
         {"name": n, "set": cat[n]["set"], "custom": n in extra, "only_by_name": bool(cat[n].get("manual")), "sends_arguments_to": cat[n]["host"],
          **{k: v for k, v in T.schema(n, extra)["function"].items() if k != "name"}}
         for n in names]})

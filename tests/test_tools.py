@@ -35,10 +35,14 @@ ok(abs(c["price"] - 10.4506) < 1e-4 and abs(p["price"] - 5.57353) < 1e-4 and abs
 ok("error" in run("calculator") and "error" in run("nope") and "error" in run("calculator", expression="1", x=2), "bad calls give errors")
 for q, want in [("What is Apple stock trading at?", "stock_quote"), ("How many euros is 250 dollars?", "convert_currency"), ("will it rain in Ghent tomorrow", "weather"),
                 ("convert 90 lbs to kg", "convert_units"), ("price a call option with strike 100", "option_price"), ("who founded Genentech", "wikipedia"),
-                ("what day is it today", "current_time"), ("standard deviation of 3 4 5", "list_statistics"), ("bitcoin price", "crypto_price"),
+                ("what day is it today", "current_time"), ("standard deviation of 3 4 5", "list_statistics"), ("bitcoin price", "crypto_price"), ("What time is it?", "current_time"), ("Who was Rosalind Franklin?", "wikipedia"), ("How many kg is 187 lbs?", "convert_units"), ("average of 4, 8 and 15", "list_statistics"),
                 ("how many shares if I risk 1% with a stop at 96", "position_size"), ("how many days until 2027-03-01", "date_calc")]:
     s = T.select("auto", [q]); ok(want in s, f"auto: {q!r} -> {s}")
-ok(T.select("auto", ["test"]) == ["calculator"], "auto: 'test' loads only the calculator")
+for q in ("test", "Hello! Who are you?", "Explain MALDI-TOF in two sentences", "Write a short mail to cancel the meeting of 18/12/2026", "What is ESI?", "Summarise chapter 2 for me", "How does a transformer model work?", "Explain the price of anarchy", "What is the best time to plant tomatoes?",
+          "Can you change the date format in my python code?", "Give me a short history of penicillin", "What is a standard deviation?", "The sample was stored at a cold temperature", "Who are you?"):
+    ok(T.select("auto", [q]) == [], f"auto: no tools for {q!r}")
+for q in ("what is 2 * 3", "48271*9137", "how much is 17% of 88213?", "What is the sum of 4 and 9", "I have 12 plates of 96 wells, how many wells?"):
+    ok("calculator" in T.select("auto", [q]), f"auto: the calculator for {q!r}")
 for q, want in [("Standard deviation of 12, 15, 11, 19?", 1), ("What is 48271 * 9137?", 1), ("(3+4) * 2", 1), ("12 times 14", 1), ("My account is 50000, risk 1%, entry 100, stop 96. How many shares?", 1), ("percent change from 52.10 to 50.95", 1), ("convert 187 lbs to 85 kg?", 1), ("What is 17% of 88213 plus 5?", 1), ("3 / 7 + 2 / 9", 1),
                 ("What is a standard deviation?", 0), ("Explain option volatility", 0), ("What happened between 2020 and 2024?", 0), ("Compare chapter 2 and chapter 3", 0), ("Meet on 18/12/2026 or 19/12/2026", 0), ("Is 91 prime?", 0), ("Call 1-2 people", 0)]:
     ok(bool(T.must_calculate(q, T.select("auto", [q]))) == bool(want), f"must calculate {'yes' if want else 'no'}: {q}")

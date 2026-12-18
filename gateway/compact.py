@@ -88,7 +88,7 @@ async def _ask(acc, model, messages, names, cid):
 async def summarise(acc, model, messages, limit, names=(), cid=None):
     """Summary of `messages` (with their system prompt). Returns (text, None) or (None, error response)."""
     if size(messages) < limit * 0.8:
-        return await _ask(acc, model, messages + [{"role": "user", "content": ASK}], list(names), cid)
+        return await _ask(acc, model, messages + [{"role": "user", "content": ASK}], names, cid)
     # too long to read at once: part by part, carrying the summary along
     parts, cur, room = [], "", int(limit * 1.5)                # characters: about half of the context
     for m in messages:

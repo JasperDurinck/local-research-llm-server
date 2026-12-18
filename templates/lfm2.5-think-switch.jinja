@@ -51,7 +51,7 @@
     {%- endif -%}
     {%- set messages = messages[1:] -%}
 {%- endif -%}
-{#- late_tools: names the gateway describes in a later user message, so that this part of the prompt stays the same -#}
+{#- late_tools: names the gateway describes in a later user message, so that this part of the prompt stays the same; also when that is all of them (late_tools_only) -#}
 {%- if tools and late_tools is defined and late_tools -%}
     {%- set _keep = namespace(tools=[]) -%}
     {%- for tool in tools -%}

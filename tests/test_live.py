@@ -39,11 +39,14 @@ async def main():
         run = L.Run(); [run.feed(chunk({"content": x})) for x in "abc"]; run.feed(chunk({"reasoning_content": "t"})); run.feed(chunk({}, "stop")); ok(len(run.events) == 3 and said("".join(map(L.sse, run.events))) == "abc", "text is stored as one piece", run.events)
 
         # a tool that comes up later is described there; what was sent before stays the same
-        h = [{"role": "user", "content": "hello, who are you?"}]; ask = lambda m, spec="auto": call("POST", "/v1/chat/completions", {"messages": m, "use_tools": spec}, K)
-        await ask(h); one = seen[-1]; h2 = h + [{"role": "assistant", "content": "hello"}, {"role": "user", "content": "what is the weather in Gent"}]; await ask(h2); two = seen[-1]
-        late = two["chat_template_kwargs"]["late_tools"]; ok("weather" in " ".join(late) and "late_tools" not in (one.get("chat_template_kwargs") or {}), "the weather tool comes later", late)
-        ok(two["messages"][:2] == one["messages"], "the start of the prompt is unchanged"); ok("List of more tools" in two["messages"][-1]["content"] and late[0] in two["messages"][-1]["content"] and {t["function"]["name"] for t in two["tools"]} >= set(late), "it is described in the question")
-        h3 = h2 + [{"role": "assistant", "content": "rain"}, {"role": "user", "content": "thanks"}]; await ask(h3); three = seen[-1]; ok(three["messages"][:4] == two["messages"] and three["chat_template_kwargs"]["late_tools"] == late and "more tools" not in three["messages"][-1]["content"], "and stays there in the next turn")
+        ask = lambda m, spec="auto": call("POST", "/v1/chat/completions", {"messages": m, "use_tools": spec}, K); U = lambda t: {"role": "user", "content": t}; B = lambda t: {"role": "assistant", "content": t}
+        for first, plain in (("what is 2 * 3", False), ("hello, who are you?", True)):
+            h = [U(first)]; await ask(h); one = seen[-1]; h2 = h + [B("hello"), U("what is the weather in Gent")]; await ask(h2); two = seen[-1]; n = len(one["messages"]); late = two["chat_template_kwargs"]["late_tools"]; say = "after a plain question" if plain else "after a question with a tool"
+            ok(("tools" not in one and one["messages"] == h) if plain else (T.NOTE in one["messages"][0]["content"] and one["tools"][0]["function"]["name"] == "calculator"), f"{say}: the first question", one)
+            ok("weather" in " ".join(late) and "late_tools" not in (one.get("chat_template_kwargs") or {}), f"{say}: the weather tool comes later", late)
+            strip = lambda ms: [m["content"].split("\n(Call the tool")[0] for m in ms]; ok(strip(two["messages"][:n]) == strip(one["messages"]), f"{say}: the start of the prompt is unchanged"); last = two["messages"][-1]["content"]
+            ok(late[0] in last and (T.NOTE in last) == plain and {t["function"]["name"] for t in two["tools"]} >= set(late), f"{say}: it is described in the question", last)
+            h3 = h2 + [B("rain"), U("thanks")]; await ask(h3); three = seen[-1]; ok(three["messages"][:n + 2] == two["messages"] and three["chat_template_kwargs"]["late_tools"] == late and "tools" not in three["messages"][-1]["content"], f"{say}: and stays there in the next turn")
         await ask(h2, "all"); ok("late_tools" not in (seen[-1].get("chat_template_kwargs") or {}), "a fixed list of tools stays at the top")
-        G._late_ok.cache_clear(); old, G._places_tools = G._places_tools, lambda m: False; await ask(h2); ok("more tools" not in str(seen[-1]["messages"]) and "late_tools" not in str(seen[-1]), "a template that does not know it: as before"); G._places_tools = old
+        G._late_ok.cache_clear(); old, G._places_tools = G._places_tools, lambda m, only=False: False; await ask(h2); ok("List of" not in str(seen[-1]["messages"]) and T.NOTE in seen[-1]["messages"][0]["content"] and "late_tools" not in str(seen[-1]), "a template that does not know it: as before"); G._places_tools = old
 asyncio.run(main()); done()
