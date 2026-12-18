@@ -138,7 +138,7 @@ def delete(name):
 
 
 # ---------- chats ----------
-CHAT_SETTINGS = {"think", "max_tokens", "temperature", "keep_alive"}
+CHAT_SETTINGS = {"think", "max_tokens", "temperature", "keep_alive", "use_tools"}
 
 
 def chat_create(account, title=None, model=None, system=None, settings_=None):

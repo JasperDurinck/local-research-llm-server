@@ -26,6 +26,7 @@ from starlette.routing import Route, Mount
 from starlette.staticfiles import StaticFiles
 
 import accounts as A                     # accounts, chats, settings (SQLite)
+import tools as T                        # built-in tools (calculator, finance, web APIs, ...)
 
 ROOT = Path(__file__).resolve().parent.parent
 RUNM = ROOT / "run" / "models"          # <name>.pid and <name>.port of each loaded model (written by backend.sh)
@@ -644,6 +645,232 @@ def _think_off(model, j):
     return True
 
 
+def abortable(handler):
+    """Stop the work when the client disconnects before the response starts. Starlette does not do this for
+    non-streamed responses, so a script that timed out would leave the model generating for nobody."""
+    async def wrapped(request):
+        await request.body()                          # cached by Starlette; afterwards only a disconnect can arrive
+        task = asyncio.ensure_future(handler(request))
+        try:
+            while not (await asyncio.wait({task}, timeout=1))[0]:
+                if await request.is_disconnected():
+                    task.cancel()
+                    await asyncio.wait({task})
+                    return Response(status_code=499)
+            return task.result()
+        finally:
+            task.cancel()
+    return wrapped
+
+
+# ---------- tools: the gateway runs the model's tool calls itself ("use_tools" in a chat request) ----------
+MAX_TOOL_STEPS = 6                       # model turns with tool calls per request
+agents = {}                              # key -> {"client_id", "account", "cancelled"}: running loops, for cancel()
+
+
+def _tool_names(spec, messages):
+    texts = [m["content"] for m in messages if m.get("role") == "user" and isinstance(m.get("content"), str)]
+    return T.select(spec, texts)
+
+
+def _tool_body(body, names):
+    """Request body with the tool definitions and the rules for using them added to the system prompt."""
+    b = {**body, "tools": [T.schema(n) for n in names], "stream": True, "cache_prompt": True, "timings_per_token": True}
+    msgs = list(b["messages"])
+    if msgs and msgs[0].get("role") == "system" and isinstance(msgs[0].get("content"), str):
+        msgs[0] = {**msgs[0], "content": msgs[0]["content"].rstrip() + "\n\n" + T.NOTE}
+    else:
+        msgs.insert(0, {"role": "system", "content": T.NOTE})
+    b["messages"] = msgs
+    return b
+
+
+async def _agent(acc, path, body, names, want, keep, client_id=None):
+    """Yields chat.completion.chunk dicts. Text streams as usual. After each round of tool calls there is one extra
+    chunk with empty "choices" and "tool_messages" (the messages to keep in the history) and "tool_runs" (for display);
+    whatever text came before it belongs to those messages, not to the answer. Failures yield {"error": ...}."""
+    body = _tool_body(body, names)
+    me = {"client_id": client_id, "account": acc["name"], "cancelled": False}
+    agents[id(me)] = me
+    total = {"prompt_n": 0, "predicted_n": 0, "prompt_ms": 0.0, "predicted_ms": 0.0}
+    cached = None
+    try:
+        yield {"object": "chat.completion.chunk", "choices": [], "tools_loaded": names}
+        for step in range(MAX_TOOL_STEPS + 1):
+            rid = _begin(path, True, keep, acc["name"])
+            if client_id:
+                inflight[rid]["client_id"] = client_id[:64]
+            model, err = await _acquire(rid, want)
+            if err:
+                yield json.loads(err.body)
+                return
+            want = model
+            _think_off(model, body) if step == 0 else None
+            text, think, calls, finish, timings, usage, ttft = "", "", {}, None, None, None, None
+            status, error, resp = 200, None, None
+            try:
+                resp = await client.send(client.build_request("POST", _url(model) + "/v1/chat/completions", json=body,
+                                                              headers={"Authorization": f"Bearer {KEY}"}), stream=True)
+                inflight[rid]["resp"] = resp
+                if resp.status_code != 200:
+                    data = await resp.aread()
+                    status, error = resp.status_code, data[:200].decode("utf8", "replace")
+                    try:
+                        yield {"error": json.loads(data)["error"]}
+                    except Exception:
+                        yield {"error": {"message": error, "type": "backend", "code": status}}
+                    return
+                async for line in resp.aiter_lines():
+                    if me["cancelled"]:
+                        break
+                    if not line.startswith("data: {"):
+                        continue
+                    j = json.loads(line[6:])
+                    if j.get("error"):
+                        status, error = 502, str(j["error"])[:200]
+                        yield j
+                        return
+                    timings, usage = j.get("timings") or timings, j.get("usage") or usage
+                    for ch in j.get("choices") or []:
+                        d = ch.get("delta") or {}
+                        finish = ch.get("finish_reason") or finish
+                        ch["finish_reason"] = None
+                        text += d.get("content") or ""
+                        think += d.get("reasoning_content") or ""
+                        for c in d.pop("tool_calls", None) or []:
+                            x = calls.setdefault(c.get("index", 0), {"id": "", "name": "", "arguments": ""})
+                            x["id"] = c.get("id") or x["id"]
+                            f = c.get("function") or {}
+                            x["name"] += f.get("name") or ""
+                            x["arguments"] += f.get("arguments") or ""
+                        if ttft is None and (text or think or calls):
+                            ttft = time.time() - inflight[rid]["start"]
+                        if d.get("content") or d.get("reasoning_content"):
+                            yield j
+            except (httpx.HTTPError, httpx.StreamError) as e:
+                status, error = (499, "cancelled") if me["cancelled"] else (503, repr(e))
+                if not me["cancelled"]:
+                    yield {"error": {"message": f"backend unavailable: {e!r}", "type": "backend", "code": 503}}
+                    return
+            except BaseException:
+                status, error = 499, "client disconnected"
+                raise
+            finally:
+                if resp is not None:
+                    await resp.aclose()
+                _finish(rid, status, timings, usage, ttft, error)
+            for k in total:
+                total[k] += (timings or {}).get(k) or 0
+            cached = (timings or {}).get("cache_n") if cached is None else cached
+            if me["cancelled"]:
+                finish = "cancelled"
+            elif calls and finish != "length" and step < MAX_TOOL_STEPS:
+                calls = [calls[k] for k in sorted(calls)]
+                t0 = time.time()
+                results = await asyncio.gather(*(T.run(c["name"], c["arguments"]) for c in calls))
+                msg = {"role": "assistant", "content": text, "tool_calls": [
+                    {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["arguments"]}} for c in calls]}
+                if think:
+                    msg["reasoning_content"] = think
+                new = [msg] + [{"role": "tool", "tool_call_id": c["id"], "content": T.render(r)} for c, r in zip(calls, results)]
+                body["messages"] = body["messages"] + new
+                yield {"object": "chat.completion.chunk", "choices": [], "tool_messages": new, "tool_runs": [
+                    {"name": c["name"], "arguments": c["arguments"], "result": r, "source": (T.TOOLS.get(c["name"]) or {}).get("host")}
+                    for c, r in zip(calls, results)], "tool_seconds": round(time.time() - t0, 2)}
+                if not me["cancelled"]:
+                    continue
+                finish = "cancelled"
+            elif calls and finish != "length":
+                finish = "tool_limit"
+            tm = {**total, "cache_n": cached}
+            for k in ("prompt", "predicted"):
+                tm[f"{k}_per_second"] = total[f"{k}_n"] / total[f"{k}_ms"] * 1000 if total[f"{k}_ms"] else None
+            yield {"object": "chat.completion.chunk", "model": model, "timings": tm,
+                   "choices": [{"index": 0, "delta": {}, "finish_reason": finish or "stop"}]}
+            return
+    finally:
+        agents.pop(id(me), None)
+
+
+async def _agent_collect(gen):
+    """Run the loop to the end. Returns (result dict, None) or (None, error dict)."""
+    r = {"content": "", "reasoning": "", "tool_messages": [], "tool_runs": [], "tools_loaded": []}
+    async with contextlib.aclosing(gen) as g:
+        async for ev in g:
+            if ev.get("error"):
+                return None, ev["error"]
+            r["tools_loaded"] = ev.get("tools_loaded", r["tools_loaded"])
+            if "tool_messages" in ev:
+                r["tool_messages"] += ev["tool_messages"]
+                r["tool_runs"] += ev["tool_runs"]
+                r["content"] = r["reasoning"] = ""
+            for ch in ev["choices"]:
+                r["content"] += ch["delta"].get("content") or ""
+                r["reasoning"] += ch["delta"].get("reasoning_content") or ""
+                if ch.get("finish_reason"):
+                    r.update(finish_reason=ch["finish_reason"], timings=ev["timings"], model=ev["model"])
+    return r, None
+
+
+def _err_dict(e):
+    code = e.get("code") if isinstance(e.get("code"), int) and 400 <= e["code"] <= 599 else 502
+    return JSONResponse({"error": e}, status_code=code)
+
+
+async def _agent_response(request, acc, path, j, spec, want, keep, stream):
+    """/v1/chat/completions with "use_tools"."""
+    msgs = j.get("messages")
+    if j.get("tools") or j.get("response_format") or j.get("json_schema") or j.get("grammar"):
+        return _err(400, '"use_tools" cannot be combined with "tools" or a JSON schema', "bad_request")
+    if not isinstance(msgs, list) or not msgs or not all(isinstance(m, dict) for m in msgs):
+        return _err(400, '"messages" is required', "bad_request")
+    try:
+        names = _tool_names(spec, msgs)
+    except ValueError as e:
+        return _err(400, str(e), "bad_request")
+    gen = _agent(acc, path, j, names, want, keep, request.headers.get("x-client-id"))
+    if stream:
+        async def sse():
+            async with contextlib.aclosing(gen) as g:
+                async for ev in g:
+                    yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+            yield "data: [DONE]\n\n"
+        return StreamingResponse(sse(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    r, e = await _agent_collect(gen)
+    if e:
+        return _err_dict(e)
+    tm, m = r["timings"], {"role": "assistant", "content": r["content"]}
+    if r["reasoning"]:
+        m["reasoning_content"] = r["reasoning"]
+    n_in = (tm["cache_n"] or 0) + tm["prompt_n"]
+    return JSONResponse({"object": "chat.completion", "model": r["model"], "created": int(time.time()), "timings": tm,
+                         "choices": [{"index": 0, "message": m, "finish_reason": r["finish_reason"]}],
+                         "usage": {"prompt_tokens": n_in, "completion_tokens": tm["predicted_n"], "total_tokens": n_in + tm["predicted_n"]},
+                         "tools_loaded": r["tools_loaded"], "tool_runs": r["tool_runs"], "tool_messages": r["tool_messages"]})
+
+
+async def tools_list(request):
+    """GET /v1/tools: all tools and sets. ?q=text: the tools "auto" would add for that text, best first."""
+    if not _authorized(request):
+        return _err(401, "invalid or missing API key", "auth")
+    q = request.query_params.get("q")
+    names = [n for n, _ in T.search(q)] if q else list(T.TOOLS)
+    return JSONResponse({"sets": {s: [n for n, t in T.TOOLS.items() if t["set"] == s] for s in T.SETS}, "always": T.ALWAYS, "tools": [
+        {"name": n, "set": T.TOOLS[n]["set"], "sends_arguments_to": T.TOOLS[n]["host"], **{k: v for k, v in T.schema(n)["function"].items() if k != "name"}}
+        for n in names]})
+
+
+async def tool_call(request):
+    """POST /v1/tools/{name} with the arguments as body: run a tool directly, without the model."""
+    if not _authorized(request):
+        return _err(401, "invalid or missing API key", "auth")
+    name = request.path_params["name"]
+    if name not in T.TOOLS:
+        return _err(404, f"no tool {name!r}; see GET /v1/tools", "not_found")
+    r = await T.run(name, await _json(request))
+    return JSONResponse(r, status_code=400 if set(r) == {"error"} else 200)
+
+
 async def proxy(request):
     if not _authorized(request):
         return _err(401, "invalid or missing API key", "auth")
@@ -661,10 +888,13 @@ async def proxy(request):
         return Response(r.content, status_code=r.status_code, media_type=r.headers.get("content-type"))
 
     acc = request.state.acc
-    stream, keep, j = False, None, None
+    stream, keep, j, use_tools = False, None, None, None
     try:
         j = json.loads(body)
         stream = bool(j.get("stream"))
+        if "use_tools" in j:                  # gateway extension: "auto", "all" or a list of tools/sets
+            use_tools = j.pop("use_tools")
+            body = json.dumps(j).encode()
         if "keep_alive" in j:                 # gateway extension (minutes); llama-server never sees it
             keep = _keep_cap(acc, float(j.pop("keep_alive")))
             body = json.dumps(j).encode()
@@ -674,6 +904,8 @@ async def proxy(request):
     want, e = _pick(acc, j.get("model") if isinstance(j, dict) else None)
     if e:
         return e
+    if use_tools and path == "/v1/chat/completions":
+        return await _agent_response(request, acc, path, j, use_tools, want, keep, stream)
     rid = _begin(path, stream, keep, acc["name"])
     cid = request.headers.get("x-client-id")          # lets POST /admin/cancel stop this request (see cancel())
     if cid:
@@ -700,6 +932,9 @@ async def proxy(request):
     except (httpx.HTTPError, TypeError) as e:
         _finish(rid, 503, error=repr(e))
         return _err(503, f"backend unavailable: {e!r}", "backend")
+    except BaseException:
+        _finish(rid, 499, error="client disconnected")
+        raise
 
     if not stream or resp.status_code != 200:
         try:
@@ -707,6 +942,12 @@ async def proxy(request):
         except httpx.HTTPError as e:
             _finish(rid, 502, error=repr(e))
             return _err(502, repr(e), "backend")
+        except httpx.StreamError:                     # closed by cancel()
+            _finish(rid, 499, error="cancelled")
+            return _err(499, "cancelled", "cancelled")
+        except BaseException:
+            _finish(rid, 499, error="client disconnected")
+            raise
         finally:
             await resp.aclose()
         timings = usage = None
@@ -767,6 +1008,10 @@ async def cancel(request):
     if not cid:
         return _err(400, '"client_id" is required', "bad_request")
     n = 0
+    for a in list(agents.values()):                  # tool loops: also stop between two model turns
+        if a["client_id"] == cid and (_admin(request.state.acc) or a["account"] == request.state.acc["name"]):
+            a["cancelled"] = True
+            n = 1 if not any(i.get("client_id") == cid for i in inflight.values()) else 0
     for info in list(inflight.values()):
         if info.get("client_id") == cid and not info.get("cancelled") and (
                 _admin(request.state.acc) or info.get("account") == request.state.acc["name"]):
@@ -1172,6 +1417,7 @@ def _chat_opts(chat, j):
 def _history(chat, msgs):
     out = [{"role": "system", "content": chat["system"]}] if (chat.get("system") or "").strip() else []
     for m in msgs:
+        out += (m.get("meta") or {}).get("tool_messages") or []      # tool calls and results before this answer
         d = {"role": m["role"], "content": m["content"]}
         if m["role"] == "assistant" and m.get("reasoning"):
             d["reasoning_content"] = m["reasoning"]
@@ -1184,6 +1430,26 @@ async def _chat_complete(acc, path, chat, messages, opts, client_id=None, contin
     want, e = _pick(acc, opts.get("model") or chat.get("model"))
     if e:
         return None, e
+    if opts.get("use_tools"):
+        try:
+            names = _tool_names(opts["use_tools"], messages)
+        except ValueError as ex:
+            return None, _err(400, str(ex), "bad_request")
+        cfg = _models()[want or _primary() or _config().get("MODEL")]
+        t0 = time.time()
+        r, ed = await _agent_collect(_agent(acc, path, {
+            "messages": messages, "temperature": float(opts.get("temperature", 0.7)),
+            "max_tokens": int(opts.get("max_tokens") or cfg.get("max_tokens") or 1024),
+            "chat_template_kwargs": {"enable_thinking": bool(opts.get("think", False))}}, names, want, _keep_cap(acc, opts.get("keep_alive")), client_id))
+        if ed:
+            return None, _err_dict(ed)
+        if r["finish_reason"] == "cancelled":
+            return None, _err(499, "cancelled", "cancelled")
+        tm = r["timings"]
+        return {"content": r["content"], "reasoning": r["reasoning"] or None, "model": r["model"], "finish_reason": r["finish_reason"],
+                "tokens": {"cached": tm["cache_n"], "new": tm["prompt_n"], "output": tm["predicted_n"]},
+                "seconds": round(time.time() - t0, 2), "tool_runs": r["tool_runs"], "tool_messages": r["tool_messages"],
+                "tools_loaded": names}, None
     rid = _begin(path, False, _keep_cap(acc, opts.get("keep_alive")), acc["name"])
     if client_id:
         inflight[rid]["client_id"] = client_id[:64]
@@ -1235,11 +1501,12 @@ async def _chat_complete(acc, path, chat, messages, opts, client_id=None, contin
 
 def _reply(res, mid=None, saved=True):
     return {"message_id": mid, "saved": saved, "reply": res["content"].strip(), "reasoning": res["reasoning"],
-            "finish_reason": res["finish_reason"], "model": res["model"], "tokens": res["tokens"], "seconds": res["seconds"]}
+            "finish_reason": res["finish_reason"], "model": res["model"], "tokens": res["tokens"], "seconds": res["seconds"],
+            **{k: res[k] for k in ("tools_loaded", "tool_runs") if k in res}}
 
 
 def _meta(res):
-    return {k: res[k] for k in ("model", "finish_reason", "tokens", "seconds")}
+    return {k: res[k] for k in ("model", "finish_reason", "tokens", "seconds", "tool_runs", "tool_messages") if res.get(k)}
 
 
 async def chats(request):
@@ -1331,11 +1598,15 @@ async def chat_action(request):
             if not msgs or msgs[-1]["role"] != "assistant":
                 return _err(400, "nothing to continue: the chat does not end with an answer", "bad_request")
             last = msgs[-1]
-            hist = _history(chat, msgs[:-1]) + [{"role": "assistant", "content": last["content"],
+            before = (last["meta"] or {}).get("tool_messages") or []
+            hist = _history(chat, msgs[:-1]) + before + [{"role": "assistant", "content": last["content"],
                                                   "reasoning_content": last["reasoning"] or ""}]
             res, e = await _chat_complete(acc, path, chat, hist, _chat_opts(chat, j), cli, continuing=True)
             if e:
                 return e
+            if before or res.get("tool_messages"):
+                res["tool_messages"] = before + (res.get("tool_messages") or [])
+                res["tool_runs"] = ((last["meta"] or {}).get("tool_runs") or []) + (res.get("tool_runs") or [])
             # non-streamed continuation returns the whole message (old part + new)
             content = res["content"] if res["content"].startswith(last["content"]) else last["content"] + res["content"]
             reasoning = res["reasoning"] or last["reasoning"]
@@ -1420,14 +1691,15 @@ app = Starlette(
         Route("/admin/settings", admin_settings, methods=["GET", "PUT"]),
         Route("/v1/register", register, methods=["POST"]),
         Route("/v1/me", me), Route("/v1/me/rotate", me_rotate, methods=["POST"]),
+        Route("/v1/tools", tools_list), Route("/v1/tools/{name}", tool_call, methods=["POST"]),
         Route("/v1/chats", chats, methods=["GET", "POST"]),
         Route("/v1/chats/{cid}", chat_item, methods=["GET", "PATCH", "DELETE"]),
-        Route("/v1/chats/{cid}/{action}", chat_action, methods=["POST"]),
+        Route("/v1/chats/{cid}/{action}", abortable(chat_action), methods=["POST"]),
         Route("/v1/models", list_models),
         Route("/v1/tasks", tasks_list),
         Route("/v1/tasks/{name}", task_item, methods=["GET", "PUT", "DELETE"]),
-        Route("/v1/tasks/{name}/run", task_run, methods=["POST"]),
-        Route("/v1/{path:path}", proxy, methods=["GET", "POST"]),
+        Route("/v1/tasks/{name}/run", abortable(task_run), methods=["POST"]),
+        Route("/v1/{path:path}", abortable(proxy), methods=["GET", "POST"]),
         Mount("/static", StaticFiles(directory=ROOT / "web")),
         Route("/{name}", page),
     ],

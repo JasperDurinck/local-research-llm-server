@@ -35,6 +35,7 @@ body{display:grid;grid-template-columns:270px 1fr;height:100vh;overflow:hidden}
 details.think{color:var(--text2);font-size:13px;margin:0 0 8px;border-left:3px solid var(--border);padding-left:10px}
 details.think summary{cursor:pointer;user-select:none}details.think div{white-space:pre-wrap;margin-top:4px}
 .stats{font-size:12px;color:var(--text2);margin-top:6px}
+.tool{font-size:12px;color:var(--text2);margin:4px 0}.tool summary{cursor:pointer}.tool pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:4px 0}
 .cont{margin-top:6px;font-size:12px;padding:3px 10px}
 .errbox{border:1px solid var(--bad);color:var(--bad);border-radius:8px;padding:8px 10px;margin-top:6px;font-size:13px}
 #composer{border-top:1px solid var(--border);background:var(--surface);padding:10px 16px}
@@ -56,6 +57,7 @@ details.think summary{cursor:pointer;user-select:none}details.think div{white-sp
   <label id="effortwrap" hidden title="This model always reasons before answering; the effort sets how long. The thinking is shown collapsed.">Reasoning effort <select id="effort"><option>low</option><option>medium</option><option>high</option></select></label>
   <label>Max tokens <input type="number" id="maxtok" value="1024" min="16" max="32768" step="16" style="width:76px"></label>
   <label>Temp <input type="number" id="temp" value="0.7" min="0" max="2" step="0.1" style="width:60px"></label>
+  <label title="Tools the model can call; the server does the calculation or lookup. Auto loads the calculator plus the tools that match your messages. Market and web tools send the search term to a public API.">Tools <select id="tools"><option value="">off</option><option value="auto">auto</option><option value="all">all</option><option>math</option><option>finance</option><option>market</option><option>time</option><option>web</option></select></label>
   <button id="systoggle">System prompt</button>
  </div>
  <div id="ctl" class="ctl" style="padding:6px 16px;border-bottom:1px solid var(--border);background:var(--surface)"></div>
@@ -88,14 +90,20 @@ function statsLine(s){if(!s)return'';const p=[];
  if(s.pre!=null)p.push('prefill '+s.pre.toFixed(0)+' tok/s');
  if(s.total!=null)p.push(s.total.toFixed(1)+' s total'); if(s.stopped)p.push('stopped'); if(s.truncated)p.push('cut at max tokens');
  return p.join(' · ')}
+// m.steps: tool calls + results before the answer, kept in the history; m.runs: the same for display
+const allThink=m=>(m.steps||[]).map(s=>s.reasoning_content).filter(Boolean).concat(m.reasoning||[]).join('\n\n');
+function drawTools(el,m){el.replaceChildren(...(m.runs||[]).map(r=>{const d=document.createElement('details'),s=document.createElement('summary'),p=document.createElement('pre');d.className='tool';
+ const x=r.result||{},v=x.error?'error: '+x.error:x.result??x.price??x.percent_change??'';
+ s.textContent='Tool: '+r.name+(v!==''?' → '+v:'')+(r.source?' ('+r.source+')':'');p.textContent=r.arguments+'\n'+JSON.stringify(x,null,1);d.append(s,p);return d}))}
 function bubble(m){const d=document.createElement('div');d.className='msg '+m.role;
- const th=document.createElement('details');th.className='think';th.innerHTML='<summary>Thinking</summary><div></div>';th.hidden=!m.reasoning;th.lastChild.textContent=m.reasoning||'';
+ const th=document.createElement('details');th.className='think';th.innerHTML='<summary>Thinking</summary><div></div>';th.hidden=!allThink(m);th.lastChild.textContent=allThink(m);
+ const tl=document.createElement('div');drawTools(tl,m);
  const body=document.createElement('div');body.className='body';
  if(m.role==='user')body.textContent=m.content;else body.innerHTML=renderMarkdown(m.content||'');
  const st=document.createElement('div');st.className='stats';st.textContent=statsLine(m.stats);
  const er=document.createElement('div');er.className='errbox';er.hidden=!m.error;er.textContent=m.error||'';
- if(m.role==='assistant')d.append(th,body,st,er);else d.append(body);
- $('log').append(d);return {d,th,thBody:th.lastChild,body,st,er}}
+ if(m.role==='assistant')d.append(th,tl,body,st,er);else d.append(body);
+ $('log').append(d);return {d,th,thBody:th.lastChild,tl,body,st,er}}
 function contBtn(b,m){document.querySelectorAll('.cont').forEach(x=>x.remove());
  if(m.role!=='assistant'||!(m.stats&&(m.stats.truncated||m.stats.stopped)))return;
  const k=document.createElement('button');k.className='cont';k.textContent='Continue';k.title='Resume this reply exactly where it stopped (the server still has it in its cache)';k.onclick=cont;b.d.append(k)}
@@ -133,17 +141,19 @@ async function cont(){const c=conv(); if(ctrl||!c)return; const m=c.messages[c.m
 async function generate(c,m,b,continuing){
  // history sent to the API: role + content (+ the thinking, so the server's KV cache of the previous answer is reused);
  // assistant turns with neither answer nor thinking (failed requests) are skipped
- const hist=c.messages.filter(x=>x.role==='user'||x.content||x.reasoning).map(x=>x.role==='assistant'&&x.reasoning?{role:x.role,content:x.content||'',reasoning_content:x.reasoning}:{role:x.role,content:x.content});
- if(continuing)hist.push({role:'assistant',content:m.content,reasoning_content:m.reasoning});
+ const hist=c.messages.filter(x=>x.role==='user'||x.content||x.reasoning||x.steps).flatMap(x=>(x.steps||[]).concat(x.role==='assistant'&&x.reasoning?{role:x.role,content:x.content||'',reasoning_content:x.reasoning}:x.role==='user'||x.content?{role:x.role,content:x.content}:[]));
+ if(continuing&&m.steps)hist.push(...m.steps);
+ if(continuing&&(m.content||m.reasoning))hist.push({role:'assistant',content:m.content,reasoning_content:m.reasoning});
  const body={messages:(c.system.trim()?[{role:'system',content:c.system.trim()}]:[]).concat(hist),stream:true,cache_prompt:true,
   model:$('model').value,max_tokens:+$('maxtok').value,temperature:+$('temp').value,timings_per_token:true};
  if(((MODELS[body.model]||{}).reasoning||'toggle')==='effort'){body.reasoning_effort=$('effort').value;body.chat_template_kwargs={reasoning_effort:$('effort').value}}
  else if(((MODELS[body.model]||{}).reasoning||'toggle')==='toggle')body.chat_template_kwargs={enable_thinking:$('think').checked};
+ if($('tools').value)body.use_tools=$('tools').value;
  ctrl=new AbortController(); $('send').disabled=true; $('stop').disabled=false; $('model').disabled=true; LLM.pollState();
  const t0=performance.now(); let tFirst=null,nChunks=0,timings=null,finish=null,lastDraw=0;
  const draw=(force)=>{const now=performance.now(); if(!force&&now-lastDraw<80)return; lastDraw=now;
-  if(m.reasoning){b.th.hidden=false;b.thBody.textContent=m.reasoning;if(!m.content)b.th.open=true}
-  if(m.content){b.th.open=false;b.body.innerHTML=renderMarkdown(m.content)}
+  if(allThink(m)){b.th.hidden=false;b.thBody.textContent=allThink(m);if(!m.content)b.th.open=true}
+  b.body.innerHTML=renderMarkdown(m.content||'');if(m.content)b.th.open=false;
   const live=timings&&timings.predicted_per_second?timings.predicted_per_second:(tFirst&&nChunks>1?(nChunks-1)/((now-tFirst)/1000):null);
   b.st.textContent=(tFirst?'first token '+((tFirst-t0)/1000).toFixed(2)+' s':(LLM.state&&LLM.state.state!=='ready'?'loading model… (the first answer after an idle period takes longer)':'reading the prompt…'))+(live?' · '+live.toFixed(1)+' tok/s':'');};
  draw(true); LLM.onState=()=>{if(tFirst===null)draw(true)};
@@ -159,6 +169,7 @@ async function generate(c,m,b,continuing){
    let i;while((i=buf.indexOf('\n'))>=0){const line=buf.slice(0,i).trim();buf=buf.slice(i+1);
     if(!line.startsWith('data: ')||line==='data: [DONE]')continue;let j;try{j=JSON.parse(line.slice(6))}catch(e){continue}
     if(j.error){m.error=j.error.message||JSON.stringify(j.error);continue}
+    if(j.tool_messages){m.steps=(m.steps||[]).concat(j.tool_messages);m.runs=(m.runs||[]).concat(j.tool_runs);m.reasoning='';m.content='';drawTools(b.tl,m);draw(true);continue}
     if(j.timings)timings=j.timings; const ch=j.choices&&j.choices[0]; if(!ch)continue; if(ch.finish_reason)finish=ch.finish_reason;
     const dl=ch.delta||{}; if(dl.content||dl.reasoning_content){nChunks++;if(tFirst===null)tFirst=performance.now()}
     if(dl.reasoning_content)m.reasoning+=dl.reasoning_content; if(dl.content)m.content+=dl.content; draw(false)}}
@@ -179,6 +190,7 @@ $('logout').onclick=e=>{e.preventDefault();LLM.logout()};
 $('systoggle').onclick=()=>{const r=$('sysrow');r.style.display=r.style.display==='block'?'none':'block'};
 $('sys').onchange=()=>{const c=conv();if(c){c.system=$('sys').value;save()}};
 $('think').checked=localStorage.getItem('llm_think')==='1'; $('think').onchange=()=>localStorage.setItem('llm_think',$('think').checked?'1':'0');
+$('tools').value=localStorage.getItem('llm_tools')??'auto'; $('tools').onchange=()=>localStorage.setItem('llm_tools',$('tools').value);
 $('q').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();send()}});
 (async()=>{ if(!await LLM.ensure())return; load(); cur=convs[0]?convs[0].id:null; if(!cur)newConv(); else renderAll(); loadModels(); setInterval(loadModels,10000); LLM.mountControls($('ctl'),()=>$('model').value) })();
 </script></body></html>
