@@ -9,3 +9,4 @@ src/
 ollama/
 bench/results/ui/.profile-*
 tasks/
+data/

@@ -1,6 +1,7 @@
 """Gateway in front of llama-server, with on-demand loading of several models side by side.
 
-- API-key auth (Bearer) on everything except the static web UI and /healthz.
+- API-key auth (Bearer) on everything except the static web UI, /healthz and /v1/register. The master key is the
+  admin; other accounts (accounts.py) see only the models the admin allows, and their own tasks and chats.
 - Proxy of the OpenAI-compatible API (/v1/*), streaming or not, routed by the request's "model".
 - Several models can be loaded at once, one llama-server each (own port), as long as together they fit under
   MEM_CAP_GB. A request for a model that is not loaded loads it (one load at a time, shared by concurrent
@@ -15,7 +16,7 @@
 
 Dependencies: starlette, uvicorn, httpx. No psutil: /proc is enough on Linux.
 """
-import asyncio, collections, contextlib, json, math, os, re, time, tomllib
+import asyncio, collections, contextlib, json, math, os, re, secrets, shutil, time, tomllib
 from pathlib import Path
 
 import httpx
@@ -23,6 +24,8 @@ from starlette.applications import Starlette
 from starlette.responses import JSONResponse, Response, StreamingResponse, FileResponse
 from starlette.routing import Route, Mount
 from starlette.staticfiles import StaticFiles
+
+import accounts as A                     # accounts, chats, settings (SQLite)
 
 ROOT = Path(__file__).resolve().parent.parent
 RUNM = ROOT / "run" / "models"          # <name>.pid and <name>.port of each loaded model (written by backend.sh)
@@ -472,10 +475,11 @@ turns = Turns()
 
 
 # ---------- request accounting ----------
-def _begin(path, stream=False, keep=None):
+def _begin(path, stream=False, keep=None, account=None):
     global counter
     counter += 1
-    inflight[counter] = {"start": time.time(), "path": path, "stream": stream, "active": False, "keep_alive": keep}
+    inflight[counter] = {"start": time.time(), "path": path, "stream": stream, "active": False, "keep_alive": keep,
+                         "account": account}
     return counter
 
 
@@ -498,7 +502,7 @@ def _finish(rid, status, timings=None, usage=None, ttft=None, error=None):
     t = timings or {}
     rec = {
         "id": rid, "t_start": round(info["start"], 3), "path": info["path"], "stream": info["stream"],
-        "model": model, "load_wait_s": info.get("load_wait_s"),
+        "model": model, "account": info.get("account"), "load_wait_s": info.get("load_wait_s"),
         "status": status, "total_s": round(now - info["start"], 3),
         "prompt_tokens": t.get("prompt_n", (usage or {}).get("prompt_tokens")),
         "cached_tokens": t.get("cache_n"),
@@ -521,9 +525,71 @@ def _finish(rid, status, timings=None, usage=None, ttft=None, error=None):
         pass
 
 
-def _authorized(request):
+_touched = {}
+
+
+def _account(request):
+    """The account of the request's key ({"name", "role"}), or None. The master key is the "admin" account."""
     a = request.headers.get("authorization", "")
-    return a == f"Bearer {KEY}" or request.headers.get("x-api-key") == KEY
+    key = a[7:].strip() if a.startswith("Bearer ") else request.headers.get("x-api-key", "")
+    if not key:
+        return None
+    if secrets.compare_digest(key, KEY):
+        return {"name": "admin", "role": "admin"}
+    acc = A.lookup(key)
+    if acc and time.time() - _touched.get(acc["name"], 0) > 60:
+        _touched[acc["name"]] = time.time()
+        A.touch(acc["name"])
+    return acc
+
+
+def _authorized(request):
+    acc = _account(request)
+    request.state.acc = acc
+    return acc
+
+
+def _admin(acc):
+    return bool(acc) and acc["role"] == "admin"
+
+
+def _deny_admin(request):
+    """None if the request is from an admin, else the error response."""
+    acc = _authorized(request)
+    if not acc:
+        return _err(401, "invalid or missing API key", "auth")
+    return None if _admin(acc) else _err(403, "admin only", "forbidden")
+
+
+def _allowed(acc):
+    """Models this account may use, in the admin's order. Admins: every model on disk."""
+    if _admin(acc):
+        return list(_models())
+    return [m for m in A.settings().get("allowed_models", []) if m in _models()]
+
+
+def _pick(acc, name):
+    """Model for a request naming `name` (may be None/unknown). Returns (model or None, error response or None).
+    Admins keep the old rule (None = most recently used, else default). Others: an allowed model, never another."""
+    if _admin(acc):
+        return (name if name in _models() else None), None
+    allowed = _allowed(acc)
+    if name in allowed:
+        return name, None
+    if name in _models():
+        return None, _err(403, f"model {name!r} is not available to this account; available: {', '.join(allowed) or 'none'}", "model_not_allowed")
+    if not allowed:
+        return None, _err(403, "no model is available to this account (ask the admin)", "model_not_allowed")
+    loaded = _loaded()
+    return next((m for m in allowed if m in loaded), allowed[0]), None
+
+
+def _keep_cap(acc, minutes):
+    """Non-admins may hold a model for at most max_keep_alive_min minutes (no "until changed")."""
+    if minutes is None or _admin(acc):
+        return minutes
+    cap = float(A.settings().get("max_keep_alive_min", 60))
+    return cap if minutes < 0 else min(float(minutes), cap)
 
 
 def _err(status, message, type_):
@@ -557,7 +623,7 @@ async def list_models(request):
     """OpenAI /v1/models: every model on disk (any of them can be requested), default first. Loads nothing."""
     if not _authorized(request):
         return _err(401, "invalid or missing API key", "auth")
-    names = list(_models())
+    names = _allowed(request.state.acc)
     default = _config().get("MODEL")
     names.sort(key=lambda n: n != default)
     loaded = _loaded()
@@ -594,18 +660,21 @@ async def proxy(request):
             return _err(503, f"backend unavailable: {e!r}", "backend")
         return Response(r.content, status_code=r.status_code, media_type=r.headers.get("content-type"))
 
-    stream, want, keep = False, None, None
+    acc = request.state.acc
+    stream, keep, j = False, None, None
     try:
         j = json.loads(body)
         stream = bool(j.get("stream"))
-        if j.get("model") in _models():       # unknown names (e.g. "gpt-4o") mean: the loaded or default model
-            want = j["model"]
         if "keep_alive" in j:                 # gateway extension (minutes); llama-server never sees it
-            keep = float(j.pop("keep_alive"))
+            keep = _keep_cap(acc, float(j.pop("keep_alive")))
             body = json.dumps(j).encode()
     except Exception:
         pass
-    rid = _begin(path, stream, keep)
+    # unknown names (e.g. "gpt-4o") mean: the loaded or default model (for non-admins: an allowed one)
+    want, e = _pick(acc, j.get("model") if isinstance(j, dict) else None)
+    if e:
+        return e
+    rid = _begin(path, stream, keep, acc["name"])
     cid = request.headers.get("x-client-id")          # lets POST /admin/cancel stop this request (see cancel())
     if cid:
         inflight[rid]["client_id"] = cid[:64]
@@ -699,7 +768,8 @@ async def cancel(request):
         return _err(400, '"client_id" is required', "bad_request")
     n = 0
     for info in list(inflight.values()):
-        if info.get("client_id") == cid and not info.get("cancelled"):
+        if info.get("client_id") == cid and not info.get("cancelled") and (
+                _admin(request.state.acc) or info.get("account") == request.state.acc["name"]):
             info["cancelled"] = True
             n += 1
             if info.get("resp") is not None:
@@ -716,20 +786,20 @@ TASK_FIELDS = {"instructions", "schema", "model", "examples", "max_tokens", "tem
                "reasoning_effort", "keep_alive", "description"}
 
 
-def _task_file(name):
-    return TASKS / f"{name}.json"
+def _task_file(account, name):
+    return TASKS / account / f"{name}.json"          # each account has its own task names
 
 
-def _get_task(name):
+def _get_task(account, name):
     if not TASK_NAME.match(name or ""):
         return None
     try:
-        return json.loads(_task_file(name).read_text())
+        return json.loads(_task_file(account, name).read_text())
     except (OSError, ValueError):
         return None
 
 
-def _check_task(t):
+def _check_task(t, acc):
     """Validate a task definition; raises ValueError with a readable message."""
     if not isinstance(t, dict):
         raise ValueError("the task must be a JSON object")
@@ -740,8 +810,8 @@ def _check_task(t):
         raise ValueError('"instructions" (a non-empty string) is required')
     if t.get("schema") is not None and not isinstance(t["schema"], dict):
         raise ValueError('"schema" must be a JSON Schema object (or omitted for plain-text output)')
-    if t.get("model") is not None and t["model"] not in _models():
-        raise ValueError(f"model {t['model']!r} is not on disk; on disk: {', '.join(_models())}")
+    if t.get("model") is not None and t["model"] not in _allowed(acc):
+        raise ValueError(f"model {t['model']!r} is not available; available: {', '.join(_allowed(acc))}")
     ex = t.get("examples") or []
     if not isinstance(ex, list) or any(not isinstance(e, dict) or set(e) != {"input", "output"} for e in ex):
         raise ValueError('"examples" must be a list of {"input": ..., "output": ...}')
@@ -783,9 +853,12 @@ def _task_body(t, inp, model):
     return body
 
 
-async def _task_run_one(name, t, inp):
-    rid = _begin(f"/v1/tasks/{name}/run", keep=t.get("keep_alive"))
-    model, err = await _acquire(rid, t.get("model"))
+async def _task_run_one(name, t, inp, acc):
+    want, e = _pick(acc, t.get("model"))
+    if e:
+        return {"ok": False, "error": json.loads(e.body)["error"]["message"], "status": e.status_code}
+    rid = _begin(f"/v1/tasks/{name}/run", keep=_keep_cap(acc, t.get("keep_alive")), account=acc["name"])
+    model, err = await _acquire(rid, want)
     if err:
         return {"ok": False, "error": json.loads(err.body)["error"]["message"], "status": err.status_code}
     t0 = time.time()
@@ -823,8 +896,9 @@ async def tasks_list(request):
     if not _authorized(request):
         return _err(401, "invalid or missing API key", "auth")
     out = []
-    for f in sorted(TASKS.glob("*.json")) if TASKS.exists() else []:
-        t = _get_task(f.stem) or {}
+    me = request.state.acc["name"]
+    for f in sorted((TASKS / me).glob("*.json")) if (TASKS / me).exists() else []:
+        t = _get_task(me, f.stem) or {}
         out.append({"name": f.stem, "model": t.get("model"), "description": t.get("description"),
                     "schema": bool(t.get("schema")), "examples": len(t.get("examples") or [])})
     return JSONResponse({"tasks": out})
@@ -834,26 +908,27 @@ async def task_item(request):
     """GET: the definition. PUT: create or replace (body = definition). DELETE: remove."""
     if not _authorized(request):
         return _err(401, "invalid or missing API key", "auth")
-    name = request.path_params["name"]
+    name, acc = request.path_params["name"], request.state.acc
+    me = acc["name"]
     if not TASK_NAME.match(name) or name == "_inline":
         return _err(400, "task names: 1-64 characters of A-Z a-z 0-9 _ . - (not _inline)", "bad_request")
     if request.method == "GET":
-        t = _get_task(name)
+        t = _get_task(me, name)
         return JSONResponse({"name": name, **t}) if t else _err(404, f"no task {name!r}", "not_found")
     if request.method == "DELETE":
-        if not _task_file(name).exists():
+        if not _task_file(me, name).exists():
             return _err(404, f"no task {name!r}", "not_found")
-        _task_file(name).unlink()
+        _task_file(me, name).unlink()
         return JSONResponse({"deleted": name})
     t = await _json(request)
     try:
-        t = _check_task(t)
+        t = _check_task(t, acc)
     except ValueError as e:
         return _err(400, str(e), "bad_request")
-    TASKS.mkdir(exist_ok=True)
-    tmp = _task_file(name).with_suffix(".tmp")
+    (TASKS / me).mkdir(parents=True, exist_ok=True)
+    tmp = _task_file(me, name).with_suffix(".tmp")
     tmp.write_text(json.dumps(t, indent=1, ensure_ascii=False))
-    tmp.replace(_task_file(name))
+    tmp.replace(_task_file(me, name))
     return JSONResponse({"name": name, **t})
 
 
@@ -864,25 +939,25 @@ async def task_run(request):
     POST /v1/tasks/_inline/run runs a task that is not stored: pass the definition as "task" in the body."""
     if not _authorized(request):
         return _err(401, "invalid or missing API key", "auth")
-    name = request.path_params["name"]
+    name, acc = request.path_params["name"], request.state.acc
     j = await _json(request)
     if not isinstance(j, dict) or ("input" in j) == ("inputs" in j):
         return _err(400, 'body must be {"input": ...} or {"inputs": [...]}', "bad_request")
     if name == "_inline":
         try:
-            t = _check_task(j.get("task"))
+            t = _check_task(j.get("task"), acc)
         except ValueError as e:
             return _err(400, f'"task": {e}', "bad_request")
     else:
-        t = _get_task(name)
+        t = _get_task(acc["name"], name)
         if t is None:
             return _err(404, f"no task {name!r}; define it with PUT /v1/tasks/{name}", "not_found")
     if "input" in j:
-        res = await _task_run_one(name, t, j["input"])
+        res = await _task_run_one(name, t, j["input"], acc)
         return JSONResponse(res, status_code=200 if res["ok"] or "status" not in res else res["status"])
     if not isinstance(j["inputs"], list) or not j["inputs"] or len(j["inputs"]) > 256:
         return _err(400, '"inputs" must be a list of 1 to 256 inputs', "bad_request")
-    results = await asyncio.gather(*(_task_run_one(name, t, x) for x in j["inputs"]))
+    results = await asyncio.gather(*(_task_run_one(name, t, x, acc) for x in j["inputs"]))
     return JSONResponse({"results": results})
 
 
@@ -905,12 +980,15 @@ async def admin_models(request):
     if not _authorized(request):
         return _err(401, "invalid or missing API key", "auth")
     loaded = _loaded()
-    return JSONResponse({"loaded": sorted(loaded), "default": _config().get("MODEL"),
+    acc = request.state.acc
+    allowed = set(_allowed(acc))
+    default = _config().get("MODEL") if _admin(acc) else next(iter(_allowed(acc)), None)
+    return JSONResponse({"loaded": sorted(loaded), "default": default, "account": acc,
                          "models": [{"name": k, "params": v.get("params"), "size_gb": v.get("size_gb"),
                                      "chat": v.get("chat", True), "reasoning": v.get("reasoning", "toggle"),
                                      "max_tokens": v.get("max_tokens"),
                                      "on_disk": (ROOT / "models" / v["file"]).exists(), "loaded": k in loaded}
-                                    for k, v in _all_models().items()]})
+                                    for k, v in _all_models().items() if _admin(acc) or k in allowed]})
 
 
 async def admin_load(request):
@@ -920,9 +998,15 @@ async def admin_load(request):
     j = await _json(request)
     if j is None:
         return _err(400, 'body must be JSON, e.g. {"model": "qwen3.5-2b"} or empty', "bad_request")
-    name = j.get("model") or _config().get("MODEL")
-    if name not in _models():
-        return _err(400, f"model {name!r} is not on disk; on disk: {', '.join(_models())}", "bad_request")
+    acc = request.state.acc
+    if _admin(acc):
+        name = j.get("model") or _config().get("MODEL")
+        if name not in _models():
+            return _err(400, f"model {name!r} is not on disk; on disk: {', '.join(_models())}", "bad_request")
+    else:
+        name, e = _pick(acc, j.get("model"))
+        if e:
+            return e
     try:
         await ensure_loaded(name)
     except Busy as e:
@@ -937,8 +1021,8 @@ async def admin_unload(request):
     """Unload now, always: kills the server even with requests in flight or a load in progress (those requests
     end with an error). {"model": name} unloads only that model (default: all). {"force": false}: 409 while
     requests are in flight."""
-    if not _authorized(request):
-        return _err(401, "invalid or missing API key", "auth")
+    if (e := _deny_admin(request)):
+        return e
     j = await _json(request) or {}
     model = j.get("model")
     n_cut = len(_active(model=model))
@@ -952,8 +1036,8 @@ async def admin_keepalive(request):
     """{"minutes": N, "model": name}: N > 0 keep the model loaded for N minutes; -1 until changed; 0 back to the
     idle rule. Without "model": the most recently used loaded model, else the default. A keep-alive on a model
     that is not loaded yet applies once it loads."""
-    if not _authorized(request):
-        return _err(401, "invalid or missing API key", "auth")
+    if (e := _deny_admin(request)):
+        return e
     j = await _json(request)
     try:
         minutes = float(j["minutes"])
@@ -968,8 +1052,8 @@ async def admin_keepalive(request):
 
 
 async def stats(request):
-    if not _authorized(request):
-        return _err(401, "invalid or missing API key", "auth")
+    if (e := _deny_admin(request)):
+        return e
     n = int(request.query_params.get("seconds", 120))
     recent = [r for r in requests_log if r["status"] == 200 and r.get("decode_tps")]
     last = recent[-20:]
@@ -987,6 +1071,305 @@ async def stats(request):
         "avg_last20": {"decode_tps": avg("decode_tps"), "prefill_tps": avg("prefill_tps"), "ttft_s": avg("ttft_s")},
         "totals": {"requests": counter, "errors": sum(1 for r in requests_log if r["status"] != 200)},
     })
+
+
+# ---------- accounts ----------
+async def register(request):
+    """POST /v1/register {"name", "token", "note"?}: create a normal account; returns its key once. The token is in
+    ~/.config/local-llm/register_token (readable by the server's user only). No API key needed."""
+    j = await _json(request) or {}
+    if not A.settings().get("registration_open", True):
+        return _err(403, "registration is closed; ask the admin for an account", "forbidden")
+    if not secrets.compare_digest(str(j.get("token", "")), A.registration_token()):
+        return _err(403, "wrong registration token (see ~/.config/local-llm/register_token)", "forbidden")
+    try:
+        key = A.create(str(j.get("name", "")), "user", j.get("note"))
+    except ValueError as e:
+        return _err(409 if "exists" in str(e) else 400, str(e), "bad_request")
+    return JSONResponse({"name": j["name"], "key": key, "models": _allowed({"role": "user"}),
+                         "note": "store the key now: it is shown only once (an admin can rotate it)"})
+
+
+async def me(request):
+    """GET /v1/me: who am I, which models can I use, limits."""
+    if not _authorized(request):
+        return _err(401, "invalid or missing API key", "auth")
+    acc = request.state.acc
+    st = A.settings()
+    return JSONResponse({"name": acc["name"], "role": acc["role"], "models": _allowed(acc),
+                         "max_keep_alive_min": None if _admin(acc) else st.get("max_keep_alive_min")})
+
+
+async def me_rotate(request):
+    if not _authorized(request):
+        return _err(401, "invalid or missing API key", "auth")
+    if request.state.acc["name"] == "admin":
+        return _err(400, "the master key lives in ~/.config/local-llm/key; replace it there", "bad_request")
+    return JSONResponse({"name": request.state.acc["name"], "key": A.rotate(request.state.acc["name"])})
+
+
+async def admin_accounts(request):
+    """GET: list. POST {"name", "role"?, "note"?}: create, returns the key once."""
+    if (e := _deny_admin(request)):
+        return e
+    if request.method == "GET":
+        return JSONResponse({"accounts": A.list_accounts(), "settings": A.settings()})
+    j = await _json(request) or {}
+    try:
+        key = A.create(str(j.get("name", "")), j.get("role", "user"), j.get("note"))
+    except ValueError as e:
+        return _err(409 if "exists" in str(e) else 400, str(e), "bad_request")
+    return JSONResponse({**A.get(j["name"]), "key": key})
+
+
+async def admin_account(request):
+    """PATCH {"role"?, "disabled"?, "note"?}; DELETE (with its chats and tasks); POST .../rotate -> new key."""
+    if (e := _deny_admin(request)):
+        return e
+    name = request.path_params["name"]
+    if A.get(name) is None:
+        return _err(404, f"no account {name!r}", "not_found")
+    if request.url.path.endswith("/rotate"):
+        return JSONResponse({"name": name, "key": A.rotate(name)})
+    if request.method == "DELETE":
+        A.delete(name)
+        shutil.rmtree(TASKS / name, ignore_errors=True)
+        return JSONResponse({"deleted": name})
+    try:
+        return JSONResponse(A.update(name, **(await _json(request) or {})))
+    except ValueError as e:
+        return _err(400, str(e), "bad_request")
+
+
+async def admin_settings(request):
+    """GET / PUT {"allowed_models": [...], "registration_open": bool, "max_keep_alive_min": N}."""
+    if (e := _deny_admin(request)):
+        return e
+    if request.method == "GET":
+        return JSONResponse({**A.settings(), "registration_token_file": str(A.REG_TOKEN_FILE), "models_on_disk": list(_models())})
+    j = await _json(request) or {}
+    bad = set(j) - set(A.DEFAULT_SETTINGS)
+    if bad:
+        return _err(400, f"unknown setting(s) {sorted(bad)}", "bad_request")
+    if "allowed_models" in j and (not isinstance(j["allowed_models"], list) or set(j["allowed_models"]) - set(_all_models())):
+        return _err(400, f"allowed_models must be a list of models from models.toml: {', '.join(_all_models())}", "bad_request")
+    return JSONResponse(A.set_settings(j))
+
+
+# ---------- chats: stored conversations per account ----------
+# The history is sent back exactly as generated (thinking included), so llama-server reuses its KV cache: a new
+# message only costs its own tokens. Rewind / regenerate / fork / "save": false keep the earlier prefix identical.
+chat_locks = collections.defaultdict(asyncio.Lock)
+CHAT_FIELDS = {"title", "model", "system", "settings"}
+
+
+def _chat_opts(chat, j):
+    """Effective settings: request overrides > chat settings > model defaults."""
+    o = {**chat.get("settings", {}), **{k: j[k] for k in A.CHAT_SETTINGS if k in j}}
+    return o
+
+
+def _history(chat, msgs):
+    out = [{"role": "system", "content": chat["system"]}] if (chat.get("system") or "").strip() else []
+    for m in msgs:
+        d = {"role": m["role"], "content": m["content"]}
+        if m["role"] == "assistant" and m.get("reasoning"):
+            d["reasoning_content"] = m["reasoning"]
+        out.append(d)
+    return out
+
+
+async def _chat_complete(acc, path, chat, messages, opts, client_id=None, continuing=False):
+    """One non-streamed completion. Returns (result dict, None) or (None, error response)."""
+    want, e = _pick(acc, opts.get("model") or chat.get("model"))
+    if e:
+        return None, e
+    rid = _begin(path, False, _keep_cap(acc, opts.get("keep_alive")), acc["name"])
+    if client_id:
+        inflight[rid]["client_id"] = client_id[:64]
+    model, err = await _acquire(rid, want)
+    if err:
+        return None, err
+    cfg = _models()[model]
+    body = {"messages": messages, "cache_prompt": True,
+            "max_tokens": int(opts.get("max_tokens") or cfg.get("max_tokens") or 1024),
+            "temperature": float(opts.get("temperature", 0.7))}
+    if cfg.get("reasoning") == "effort":
+        body["chat_template_kwargs"] = {"reasoning_effort": opts.get("reasoning_effort", "low")}
+    elif cfg.get("reasoning", "toggle") == "toggle":
+        body["chat_template_kwargs"] = {"enable_thinking": bool(opts.get("think", False))}
+        _think_off(model, body)
+    t0 = time.time()
+    try:
+        req = client.build_request("POST", _url(model) + "/v1/chat/completions", json=body,
+                                   headers={"Authorization": f"Bearer {KEY}"})
+        resp = await client.send(req, stream=True)
+        inflight[rid]["resp"] = resp                # lets /admin/cancel stop it
+        try:
+            data = await resp.aread()
+        finally:
+            await resp.aclose()
+    except (httpx.HTTPError, httpx.StreamError) as ex:
+        cancelled = inflight.get(rid, {}).get("cancelled")
+        _finish(rid, 499 if cancelled else 503, error=repr(ex))
+        return None, _err(499, "cancelled", "cancelled") if cancelled else _err(503, f"backend unavailable: {ex!r}", "backend")
+    except BaseException:
+        _finish(rid, 499, error="client disconnected")
+        raise
+    if resp.status_code != 200:
+        _finish(rid, resp.status_code, error=data[:200].decode("utf8", "replace"))
+        try:
+            msg = json.loads(data)["error"]["message"]
+        except Exception:
+            msg = data[:400].decode("utf8", "replace")
+        return None, _err(resp.status_code, msg, "backend")
+    j = json.loads(data)
+    tm = j.get("timings") or {}
+    _finish(rid, 200, tm, j.get("usage"))
+    ch = j["choices"][0]
+    return {"content": ch["message"].get("content") or "", "reasoning": ch["message"].get("reasoning_content") or None,
+            "model": model, "finish_reason": ch.get("finish_reason"),
+            "tokens": {"cached": tm.get("cache_n"), "new": tm.get("prompt_n"), "output": tm.get("predicted_n")},
+            "seconds": round(time.time() - t0, 2)}, None
+
+
+def _reply(res, mid=None, saved=True):
+    return {"message_id": mid, "saved": saved, "reply": res["content"].strip(), "reasoning": res["reasoning"],
+            "finish_reason": res["finish_reason"], "model": res["model"], "tokens": res["tokens"], "seconds": res["seconds"]}
+
+
+def _meta(res):
+    return {k: res[k] for k in ("model", "finish_reason", "tokens", "seconds")}
+
+
+async def chats(request):
+    """GET: my chats. POST {"title"?, "model"?, "system"?, "settings"?: {think, max_tokens, temperature, keep_alive}}."""
+    if not _authorized(request):
+        return _err(401, "invalid or missing API key", "auth")
+    acc = request.state.acc
+    if request.method == "GET":
+        return JSONResponse({"chats": A.chat_list(acc["name"])})
+    j = await _json(request) or {}
+    if set(j) - CHAT_FIELDS:
+        return _err(400, f"unknown field(s) {sorted(set(j) - CHAT_FIELDS)}; allowed: {sorted(CHAT_FIELDS)}", "bad_request")
+    if j.get("model"):
+        _, e = _pick(acc, j["model"])
+        if e:
+            return e
+    st = j.get("settings") or {}
+    if not isinstance(st, dict) or set(st) - A.CHAT_SETTINGS:
+        return _err(400, f"settings may hold {sorted(A.CHAT_SETTINGS)}", "bad_request")
+    return JSONResponse(A.chat_create(acc["name"], j.get("title"), j.get("model"), j.get("system"), st))
+
+
+async def chat_item(request):
+    """GET: the chat with all messages. PATCH: title/model/system/settings (changing system or model means the
+    next message re-reads the whole history). DELETE."""
+    if not _authorized(request):
+        return _err(401, "invalid or missing API key", "auth")
+    acc, cid = request.state.acc, request.path_params["cid"]
+    if request.method == "GET":
+        c = A.chat_get(acc["name"], cid, with_messages=True)
+        return JSONResponse(c) if c else _err(404, f"no chat {cid!r}", "not_found")
+    if request.method == "DELETE":
+        return JSONResponse({"deleted": cid}) if A.chat_delete(acc["name"], cid) else _err(404, f"no chat {cid!r}", "not_found")
+    j = await _json(request) or {}
+    if set(j) - CHAT_FIELDS:
+        return _err(400, f"unknown field(s) {sorted(set(j) - CHAT_FIELDS)}", "bad_request")
+    c = A.chat_update(acc["name"], cid, **j)
+    return JSONResponse(c) if c else _err(404, f"no chat {cid!r}", "not_found")
+
+
+async def chat_action(request):
+    """POST /v1/chats/{cid}/{action}:
+      messages    {"content", "save"?: true, think/max_tokens/temperature/keep_alive/model overrides}
+                  save=false: ask against the stored history without storing question or answer (probe the same
+                  context with variations; only the new input is read each time).
+      regenerate  {overrides}: replace the last answer with a new one to the same question.
+      continue    {overrides}: extend the last answer where it stopped (cut off at max_tokens or cancelled).
+      rewind      {"n": 1} drop the last n messages, or {"to": message_id} keep up to and including that message.
+      fork        {"at": message_id?, "title"?}: new chat with a copy of the messages up to "at" (default: all).
+    Send header X-Client-Id to be able to stop a running call with POST /admin/cancel."""
+    if not _authorized(request):
+        return _err(401, "invalid or missing API key", "auth")
+    acc, cid, action = request.state.acc, request.path_params["cid"], request.path_params["action"]
+    chat = A.chat_get(acc["name"], cid)
+    if chat is None:
+        return _err(404, f"no chat {cid!r}", "not_found")
+    j = await _json(request)
+    if not isinstance(j, dict):
+        return _err(400, "body must be a JSON object", "bad_request")
+    cli = request.headers.get("x-client-id")
+    path = f"/v1/chats/{action}"
+    async with chat_locks[cid]:                       # one change at a time per chat
+        msgs = A.messages(cid)
+        if action == "messages":
+            if not isinstance(j.get("content"), str) or not j["content"]:
+                return _err(400, '"content" (a non-empty string) is required', "bad_request")
+            hist = _history(chat, msgs) + [{"role": "user", "content": j["content"]}]
+            res, e = await _chat_complete(acc, path, chat, hist, _chat_opts(chat, j), cli)
+            if e:
+                return e
+            if j.get("save", True) is False:
+                return JSONResponse(_reply(res, saved=False))
+            A.add_message(cid, "user", j["content"])
+            mid = A.add_message(cid, "assistant", res["content"], res["reasoning"], _meta(res))
+            return JSONResponse(_reply(res, mid))
+        if action == "regenerate":
+            while msgs and msgs[-1]["role"] == "assistant":
+                msgs.pop()
+            if not msgs or msgs[-1]["role"] != "user":
+                return _err(400, "nothing to regenerate: the chat does not end with a question", "bad_request")
+            res, e = await _chat_complete(acc, path, chat, _history(chat, msgs), _chat_opts(chat, j), cli)
+            if e:
+                return e
+            for m in A.messages(cid)[len(msgs):]:
+                A.delete_message(m["id"])
+            mid = A.add_message(cid, "assistant", res["content"], res["reasoning"], _meta(res))
+            return JSONResponse(_reply(res, mid))
+        if action == "continue":
+            if not msgs or msgs[-1]["role"] != "assistant":
+                return _err(400, "nothing to continue: the chat does not end with an answer", "bad_request")
+            last = msgs[-1]
+            hist = _history(chat, msgs[:-1]) + [{"role": "assistant", "content": last["content"],
+                                                  "reasoning_content": last["reasoning"] or ""}]
+            res, e = await _chat_complete(acc, path, chat, hist, _chat_opts(chat, j), cli, continuing=True)
+            if e:
+                return e
+            # non-streamed continuation returns the whole message (old part + new)
+            content = res["content"] if res["content"].startswith(last["content"]) else last["content"] + res["content"]
+            reasoning = res["reasoning"] or last["reasoning"]
+            if reasoning and last["reasoning"] and not reasoning.startswith(last["reasoning"]):
+                reasoning = last["reasoning"] + reasoning
+            A.update_message(last["id"], content, reasoning, _meta(res))
+            return JSONResponse(_reply({**res, "content": content, "reasoning": reasoning}, last["id"]))
+        if action == "rewind":
+            if "to" in j:
+                ids = [m["id"] for m in msgs]
+                if j["to"] not in ids:
+                    return _err(400, f'"to" must be a message id of this chat', "bad_request")
+                drop = msgs[ids.index(j["to"]) + 1:]
+            else:
+                n = j.get("n", 1)
+                if not isinstance(n, int) or n < 1:
+                    return _err(400, '"n" must be a positive integer', "bad_request")
+                drop = msgs[-n:]
+            for m in drop:
+                A.delete_message(m["id"])
+            return JSONResponse({"removed": [m["id"] for m in drop], "messages_left": len(msgs) - len(drop)})
+        if action == "fork":
+            upto = msgs
+            if j.get("at") is not None:
+                ids = [m["id"] for m in msgs]
+                if j["at"] not in ids:
+                    return _err(400, '"at" must be a message id of this chat', "bad_request")
+                upto = msgs[:ids.index(j["at"]) + 1]
+            new = A.chat_create(acc["name"], j.get("title") or ((chat.get("title") or "chat") + " (fork)"),
+                                chat.get("model"), chat.get("system"), chat.get("settings"))
+            for m in upto:
+                A.add_message(new["id"], m["role"], m["content"], m["reasoning"], m["meta"])
+            return JSONResponse({**new, "n_messages": len(upto)})
+    return _err(404, f"unknown action {action!r}: messages, regenerate, continue, rewind, fork", "not_found")
 
 
 async def healthz(request):
@@ -1011,6 +1394,11 @@ async def lifespan(app):
     now = time.time()
     for name in _loaded():            # servers that outlived a gateway restart: idle clock starts now
         last_used.setdefault(name, now)
+    for f in TASKS.glob("*.json") if TASKS.exists() else []:     # tasks from before accounts belong to admin
+        (TASKS / "admin").mkdir(exist_ok=True)
+        f.replace(TASKS / "admin" / f.name)
+    A.db()
+    A.registration_token()
     await _refresh_backend()
     tasks = [asyncio.create_task(sampler()), asyncio.create_task(backend_poller()), asyncio.create_task(idle_watcher())]
     yield
@@ -1026,6 +1414,15 @@ app = Starlette(
         Route("/admin/load", admin_load, methods=["POST"]), Route("/admin/switch", admin_load, methods=["POST"]),
         Route("/admin/unload", admin_unload, methods=["POST"]), Route("/admin/keepalive", admin_keepalive, methods=["POST"]),
         Route("/admin/cancel", cancel, methods=["POST"]),
+        Route("/admin/accounts", admin_accounts, methods=["GET", "POST"]),
+        Route("/admin/accounts/{name}", admin_account, methods=["PATCH", "DELETE"]),
+        Route("/admin/accounts/{name}/rotate", admin_account, methods=["POST"]),
+        Route("/admin/settings", admin_settings, methods=["GET", "PUT"]),
+        Route("/v1/register", register, methods=["POST"]),
+        Route("/v1/me", me), Route("/v1/me/rotate", me_rotate, methods=["POST"]),
+        Route("/v1/chats", chats, methods=["GET", "POST"]),
+        Route("/v1/chats/{cid}", chat_item, methods=["GET", "PATCH", "DELETE"]),
+        Route("/v1/chats/{cid}/{action}", chat_action, methods=["POST"]),
         Route("/v1/models", list_models),
         Route("/v1/tasks", tasks_list),
         Route("/v1/tasks/{name}", task_item, methods=["GET", "PUT", "DELETE"]),

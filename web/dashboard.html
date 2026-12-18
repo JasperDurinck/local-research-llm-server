@@ -22,6 +22,16 @@ svg text{fill:var(--text2);font-size:10px}
 <span id="state" class="muted small"></span><a href="#" id="logout">Sign out</a></header>
 <main>
 <div class="card ctl" id="ctl"></div>
+<div class="card" id="admin" hidden><h3>Accounts and model access (admin)</h3>
+ <div class="small" style="margin-bottom:8px">Models other accounts may use: <span id="am_models"></span>
+  · <label><input type="checkbox" id="am_reg"> registration open</label>
+  · max keep-alive <input type="number" id="am_ka" min="0" max="1440" style="width:60px"> min
+  <button class="small" id="am_save">Save</button> <span id="am_msg" class="muted"></span></div>
+ <div class="muted small" style="margin-bottom:8px">Each model is loaded once and shared: accounts get their own chats, tasks and cache slots, not their own copy of the model.
+  Agents register with <code>POST /v1/register {"name", "token"}</code>; the token is in <code id="am_tok"></code>.</div>
+ <div class="tblwrap"><table id="am_tbl"><thead><tr><th>account</th><th>role</th><th>note</th><th>created</th><th>last used</th><th>chats</th><th>status</th><th></th></tr></thead><tbody></tbody></table></div>
+ <div class="small" style="margin-top:8px">New account <input id="am_new" placeholder="name" style="width:140px"> <select id="am_role" class="small"><option>user</option><option>admin</option></select> <button class="small" id="am_create">Create</button></div>
+</div>
 <div class="tiles" id="tiles"></div>
 <div class="row">
  <div class="card"><h3>CPU use per core, now (%)</h3><div class="cores" id="cores"></div>
@@ -97,5 +107,28 @@ async function tick(){
  chart($('c_ttft'),R.map(r=>({y:r.ttft_s,label:lab(r)})),{kind:'dots',xl:['older','newest']});
  $('hist').tBodies[0].innerHTML=d.requests.map(r=>`<tr><td>${r.id}</td><td>${hh(r.t_start)}</td><td class="${r.status===200?'ok':'err'}" title="${(r.error||'').replace(/"/g,'&quot;')}">${r.status===200?'ok':'error '+r.status}</td><td>${r.stream?'stream':'json'}</td><td class="num">${r.prompt_tokens??'–'}</td><td class="num">${r.cached_tokens??'–'}</td><td class="num">${r.completion_tokens??'–'}</td><td class="num">${f(r.prefill_tps)}</td><td class="num">${f(r.decode_tps)}</td><td class="num">${f(r.ttft_s,2)}</td><td class="num">${f(r.queue_s,2)}</td><td class="num">${f(r.total_s,1)}</td></tr>`).join('');
 }
-(async()=>{if(!await LLM.ensure())return;LLM.mountControls($('ctl'));tick();setInterval(tick,1000)})();
+// ---- admin card: settings + accounts (shown only for an admin key) ----
+const esc=x=>String(x??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const when=t=>t?new Date(t*1000).toLocaleString():'–';
+async function adm(path,method='GET',body){const r=await LLM.api(path,{method,body:body?JSON.stringify(body):undefined});const j=await r.json().catch(()=>({}));
+ if(!r.ok)throw new Error((j.error&&j.error.message)||r.status);return j}
+const showKey=(name,key)=>prompt('Key for '+name+' (shown only once; copy it now):',key);
+async function loadAdmin(){let st,ac;try{st=await adm('/admin/settings');ac=await adm('/admin/accounts')}catch(e){return}
+ $('admin').hidden=false; $('am_tok').textContent=st.registration_token_file;
+ if(!$('admin').contains(document.activeElement)){
+  $('am_models').innerHTML=st.models_on_disk.map(m=>`<label style="margin-right:8px"><input type="checkbox" value="${esc(m)}"${st.allowed_models.includes(m)?' checked':''}> ${esc(m)}</label>`).join('');
+  $('am_reg').checked=!!st.registration_open; $('am_ka').value=st.max_keep_alive_min}
+ $('am_tbl').tBodies[0].innerHTML=ac.accounts.map(a=>`<tr><td><b>${esc(a.name)}</b></td><td>${esc(a.role)}</td><td>${esc(a.note)}</td><td>${when(a.created)}</td><td>${when(a.last_used)}</td><td class="num">${a.chats}</td>
+  <td class="${a.disabled?'err':'ok'}">${a.disabled?'disabled':'active'}</td><td><button class="small" data-a="toggle" data-n="${esc(a.name)}" data-d="${a.disabled}">${a.disabled?'Enable':'Disable'}</button>
+  <button class="small" data-a="rotate" data-n="${esc(a.name)}">New key</button><button class="small" data-a="delete" data-n="${esc(a.name)}">Delete</button></td></tr>`).join('')
+  ||'<tr><td colspan="8" class="muted">No accounts yet (the master key is the built-in admin).</td></tr>'}
+$('am_save').onclick=async()=>{try{await adm('/admin/settings','PUT',{allowed_models:[...$('am_models').querySelectorAll('input:checked')].map(i=>i.value),
+  registration_open:$('am_reg').checked,max_keep_alive_min:+$('am_ka').value});$('am_msg').textContent='saved';setTimeout(()=>$('am_msg').textContent='',2000);document.activeElement.blur();loadAdmin()}catch(e){alert(e.message)}};
+$('am_create').onclick=async()=>{const n=$('am_new').value.trim();if(!n)return;try{const r=await adm('/admin/accounts','POST',{name:n,role:$('am_role').value});$('am_new').value='';showKey(n,r.key);loadAdmin()}catch(e){alert(e.message)}};
+$('am_tbl').onclick=async e=>{const b=e.target.closest('button[data-a]');if(!b)return;const n=b.dataset.n;
+ try{if(b.dataset.a==='toggle')await adm('/admin/accounts/'+encodeURIComponent(n),'PATCH',{disabled:b.dataset.d==='0'?1:0});
+  else if(b.dataset.a==='rotate'){if(!confirm('Give '+n+' a new key? The old key stops working.'))return;showKey(n,(await adm('/admin/accounts/'+encodeURIComponent(n)+'/rotate','POST')).key)}
+  else if(b.dataset.a==='delete'){if(!confirm('Delete account '+n+' with all its chats and tasks?'))return;await adm('/admin/accounts/'+encodeURIComponent(n),'DELETE')}
+  loadAdmin()}catch(err){alert(err.message)}};
+(async()=>{if(!await LLM.ensure())return;LLM.mountControls($('ctl'));tick();setInterval(tick,1000);loadAdmin();setInterval(loadAdmin,10000)})();
 </script></body></html>
