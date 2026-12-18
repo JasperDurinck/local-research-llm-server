@@ -9,6 +9,8 @@ from decimal import Decimal
 from fractions import Fraction
 from zoneinfo import ZoneInfo
 
+from urllib.parse import quote, urlsplit
+
 import httpx
 
 TOOLS = {}                       # name -> dict(name, set, description, params, required, keywords, fn, host)
@@ -387,51 +389,57 @@ def _words(s):
     return {w.rstrip("s") if len(w) > 3 else w for w in re.findall(r"[a-z0-9&]+", s.lower())} - STOP
 
 
-INDEX = {n: (_words(t["keywords"]) | _words(n.replace("_", " ")), _words(t["description"])) for n, t in TOOLS.items()}
+_index = lambda n, t: (_words(t["keywords"]) | _words(n.replace("_", " ")), _words(t["description"]))
+INDEX = {n: _index(n, t) for n, t in TOOLS.items()}
 
 
-def search(text, k=3, min_score=2.0):
+def search(text, k=3, min_score=2.0, extra=None):
     """Keyword retrieval over names/keywords (weight 2) and descriptions (weight 0.5). Returns [(name, score)]."""
     q = _words(text)
-    sc = [(n, 2.0 * len(q & kw) + 0.5 * len(q & de)) for n, (kw, de) in INDEX.items()]
+    sc = [(n, 2.0 * len(q & kw) + 0.5 * len(q & de)) for n, (kw, de) in
+          {**INDEX, **{n: _index(n, t) for n, t in (extra or {}).items() if not t.get("manual")}}.items()]
     return sorted([x for x in sc if x[1] >= min_score], key=lambda x: -x[1])[:k]
 
 
-def select(spec, user_texts=()):
+def select(spec, user_texts=(), extra=None):
     """Tool names for a "use_tools" value: "auto"/True, "all", or a list/comma string of tool and set names.
     auto = calculator + the best matches of every user message so far, in order of first appearance. A follow-up
     that needs nothing new therefore keeps the same prompt start, and the server's cache stays valid."""
     if not spec:
         return []
+    cat = {**TOOLS, **(extra or {})}         # "manual" tools (they may change something) must be named explicitly
+    sets = {t["set"] for t in cat.values()}
     if spec is True or spec == "auto":
         out = list(ALWAYS)
         for t in user_texts:
-            out += [n for n, _ in search(t) if n not in out]
+            out += [n for n, _ in search(t, extra=extra) if n not in out]
         return out[:8]
     names = [x.strip() for x in spec.split(",")] if isinstance(spec, str) else spec
     out = []
     for n in names if isinstance(names, list) else [None]:
         if n == "all":
-            add = list(TOOLS)
-        elif n in SETS:
-            add = [k for k, t in TOOLS.items() if t["set"] == n]
+            add = [k for k, t in cat.items() if not t.get("manual")]
+        elif isinstance(n, str) and n in cat:
+            add = [n]
+        elif isinstance(n, str) and n in sets:
+            add = [k for k, t in cat.items() if t["set"] == n and not t.get("manual")]
         elif isinstance(n, str) and n in TOOLS:
             add = [n]
         else:
-            raise ValueError(f"unknown tool or set {n!r}; sets: {', '.join(SETS)}; tools: {', '.join(TOOLS)}")
+            raise ValueError(f"unknown tool or set {n!r}; sets: {', '.join(sorted(sets))}; tools: {', '.join(cat)}")
         out += [a for a in add if a not in out]
     return out
 
 
-def schema(name):
-    t = TOOLS[name]
+def schema(name, extra=None):
+    t = (extra or {}).get(name) or TOOLS[name]
     return {"type": "function", "function": {"name": name, "description": t["description"],
             "parameters": {"type": "object", "properties": t["params"], "required": t["required"]}}}
 
 
-async def run(name, args):
+async def run(name, args, extra=None):
     """Run one call. Always returns a dict: the result, or {"error": message} that the model can react to."""
-    t = TOOLS.get(name)
+    t = TOOLS.get(name) or (extra or {}).get(name)
     if t is None:
         return {"error": f"no tool {name!r}"}
     try:
@@ -444,8 +452,8 @@ async def run(name, args):
                             + f"arguments: {list(t['params'])}")
         for k, v in args.items():                # small models often send numbers as strings
             ty = t["params"][k].get("type")
-            if ty == "number" and isinstance(v, str):
-                args[k] = float(v.replace(",", "").replace("%", "").replace("$", "").strip())
+            if ty in ("number", "integer") and isinstance(v, str):
+                args[k] = (int if ty == "integer" else float)(v.replace(",", "").replace("%", "").replace("$", "").strip())
             elif ty == "string" and v is not None and not isinstance(v, str):
                 args[k] = str(v)
         r = t["fn"](**args)
@@ -466,3 +474,92 @@ async def run(name, args):
 def render(result):
     s = json.dumps(result, ensure_ascii=False)
     return s if len(s) <= MAX_RESULT else s[:MAX_RESULT] + " ...(cut)"
+
+
+# ---------- HTTP tools: an application's own API as tools ----------
+HTTP_FIELDS = {"description", "parameters", "required", "url", "method", "headers", "set", "keywords", "timeout", "shared"}
+HTTP_NAME = re.compile(r"^[a-z][a-z0-9_]{1,39}$")
+TYPES = {"string", "number", "integer", "boolean", "array"}
+
+
+def host_of(url):
+    u = urlsplit(url)
+    return f"{u.hostname}:{u.port or (443 if u.scheme == 'https' else 80)}"
+
+
+def check_http_tool(name, d, hosts):
+    """Validate a definition; raises ValueError. hosts: allowed "host:port" list, None = any (admin)."""
+    if not HTTP_NAME.match(name) or name in TOOLS or name in SETS or name in ("all", "auto"):
+        raise ValueError("tool names: 2-40 characters a-z 0-9 _, starting with a letter, not the name of a built-in tool or set")
+    if not isinstance(d, dict) or set(d) - HTTP_FIELDS:
+        raise ValueError(f"a tool is a JSON object with {sorted(HTTP_FIELDS)}")
+    for k in ("description", "url"):
+        if not isinstance(d.get(k), str) or not d[k].strip():
+            raise ValueError(f'"{k}" is required')
+    if len(d["description"]) > 600:
+        raise ValueError('"description" may be at most 600 characters (the model reads it every time)')
+    params = d.get("parameters") or {}
+    if not isinstance(params, dict) or len(params) > 12 or not all(
+            re.fullmatch(r"[A-Za-z_]\w{0,39}", k) and isinstance(v, dict) and v.get("type") in TYPES for k, v in params.items()):
+        raise ValueError(f'"parameters" maps up to 12 names to {{"type": one of {sorted(TYPES)}, "description": ...}}')
+    req = d.get("required", [])
+    if not isinstance(req, list) or any(r not in params for r in req):
+        raise ValueError('"required" must list names from "parameters"')
+    try:
+        u = urlsplit(d["url"]); host = host_of(d["url"])
+    except ValueError:
+        raise ValueError("invalid url") from None
+    if u.scheme not in ("http", "https") or not u.hostname or u.username or u.query or u.fragment or set(u.netloc) & set("{}"):
+        raise ValueError('"url" must be http(s)://host:port/path, without user, query or {placeholders} in the host')
+    holes = re.findall(r"\{(\w+)\}", u.path)
+    if any(h not in params for h in holes) or set(re.sub(r"\{\w+\}", "", u.path)) & set("{}"):
+        raise ValueError("every {placeholder} in the url must be one of the parameters")
+    if hosts is not None and host not in hosts:
+        raise ValueError(f"{host} is not on the admin's list of tool hosts; ask the admin to add it (dashboard or PUT /admin/settings)")
+    if d.get("method", "GET") not in ("GET", "POST", "PUT", "PATCH", "DELETE"):
+        raise ValueError('"method" must be GET, POST, PUT, PATCH or DELETE')
+    h = d.get("headers") or {}
+    if not isinstance(h, dict) or not all(isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9-]+", k) and v.isprintable() and v.isascii() for k, v in h.items()):
+        raise ValueError('"headers" must map header names to strings')
+    t = d.get("timeout", 15)
+    if isinstance(t, bool) or not isinstance(t, (int, float)) or not 1 <= t <= 60:
+        raise ValueError('"timeout" must be 1 to 60 seconds')
+    for k in ("set", "keywords"):
+        if not isinstance(d.get(k, ""), str):
+            raise ValueError(f'"{k}" must be a string')
+    if d.get("set") and (not HTTP_NAME.match(d["set"]) or d["set"] in SETS or d["set"] in TOOLS or d["set"] in ("all", "auto")):
+        raise ValueError('"set" must be a name like my_project, not a built-in set or tool')
+    return {**d, "parameters": params, "required": req + [x for x in dict.fromkeys(holes) if x not in req], "method": d.get("method", "GET")}
+
+
+def http_tool(name, d):
+    """A definition as a TOOLS entry. Anything but GET may change something, so it is never loaded by auto/all/set."""
+    async def call(**args):
+        args = {k: v for k, v in args.items() if v is not None}
+        def fill(m):
+            v = str(args.pop(m[1], "") if m[1] in args else used[m[1]]); used[m[1]] = v
+            if v in ("", ".", ".."):
+                raise ToolError(f"invalid value for {m[1]}")
+            return quote(v, safe="")
+        used = {}
+        url = re.sub(r"\{(\w+)\}", fill, d["url"])
+        kw = {"params": args} if d["method"] in ("GET", "DELETE") else {"json": args}
+        try:                                  # no redirects and no proxy settings: only the registered host is contacted
+            async with httpx.AsyncClient(timeout=d.get("timeout", 15), headers={**UA, **(d.get("headers") or {})}, trust_env=False) as c:
+                async with c.stream(d["method"], url, **kw) as r:
+                    data = b""
+                    async for chunk in r.aiter_bytes():
+                        data += chunk
+                        if len(data) > 1_000_000:
+                            raise ToolError("the answer is larger than 1 MB")
+        except httpx.HTTPError as e:
+            raise ToolError(f"{name} is not reachable ({type(e).__name__})") from None
+        text = data.decode("utf8", "replace")
+        if not 200 <= r.status_code < 300:
+            raise ToolError(f"{name} answered HTTP {r.status_code}: {text[:300]}")
+        try:
+            return json.loads(text)
+        except ValueError:
+            return text
+    return dict(name=name, set=d.get("set") or "custom", description=d["description"], params=d["parameters"], required=d["required"],
+                keywords=d.get("keywords", ""), fn=call, host=host_of(d["url"]), manual=d["method"] != "GET", shared=bool(d.get("shared")))

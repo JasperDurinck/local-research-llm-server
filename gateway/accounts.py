@@ -17,7 +17,9 @@ ROOT = Path(__file__).resolve().parent.parent
 DB = ROOT / "data" / "accounts.db"
 REG_TOKEN_FILE = Path.home() / ".config/local-llm/register_token"
 NAME = re.compile(r"^[a-z0-9][a-z0-9_.-]{1,39}$")
-DEFAULT_SETTINGS = {"allowed_models": ["lfm2.5-8b-a1b"], "registration_open": True, "max_keep_alive_min": 60}
+DEFAULT_SETTINGS = {"allowed_models": ["lfm2.5-8b-a1b"], "registration_open": True, "max_keep_alive_min": 60,
+                    "tool_hosts": [],           # "host:port" that accounts' own HTTP tools may call
+                    "max_requests": 4, "max_queued_jobs": 200}      # per non-admin account
 
 _db = None
 
@@ -38,6 +40,12 @@ def db():
             CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT NOT NULL, role TEXT NOT NULL,
                 content TEXT NOT NULL, reasoning TEXT, meta TEXT, created REAL NOT NULL);
             CREATE INDEX IF NOT EXISTS messages_chat ON messages(chat, id);
+            CREATE TABLE IF NOT EXISTS items(account TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, data TEXT NOT NULL,
+                updated REAL NOT NULL, PRIMARY KEY(account, kind, name));
+            CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, account TEXT NOT NULL, tag TEXT, status TEXT NOT NULL,
+                request TEXT NOT NULL, result TEXT, error TEXT, attempts INTEGER NOT NULL DEFAULT 0,
+                created REAL NOT NULL, started REAL, finished REAL);
+            CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status, created);
             CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT NOT NULL);
         """)
         os.chmod(DB.parent, 0o700)                  # also covers the -wal / -shm files
@@ -81,6 +89,14 @@ def lookup(key):
     if r is None or r["disabled"]:
         return None
     return {"name": r["name"], "role": r["role"]}
+
+
+def account(name):
+    """Like lookup(), by name: for work that runs after the request (jobs)."""
+    if name == "admin":
+        return {"name": "admin", "role": "admin"}
+    d = get(name)
+    return {"name": name, "role": d["role"]} if d and not d["disabled"] else None
 
 
 def touch(name):
@@ -133,7 +149,8 @@ def delete(name):
     """Removes the account and its chats. Its task files are removed by the caller."""
     d = db()
     d.execute("DELETE FROM messages WHERE chat IN (SELECT id FROM chats WHERE account=?)", (name,))
-    d.execute("DELETE FROM chats WHERE account=?", (name,))
+    for t in ("chats", "items", "jobs"):
+        d.execute(f"DELETE FROM {t} WHERE account=?", (name,))
     return d.execute("DELETE FROM accounts WHERE name=?", (name,)).rowcount > 0
 
 
@@ -217,3 +234,78 @@ def update_message(mid, content, reasoning, meta):
 
 def delete_message(mid):
     db().execute("DELETE FROM messages WHERE id=?", (mid,))
+
+
+# ---------- items: an account's own tools and profiles (JSON by name) ----------
+def items(account, kind):
+    rows = db().execute("SELECT name, data FROM items WHERE account=? AND kind=? ORDER BY name", (account, kind))
+    return {r["name"]: json.loads(r["data"]) for r in rows}
+
+
+def item_put(account, kind, name, data):
+    db().execute("INSERT INTO items(account, kind, name, data, updated) VALUES(?,?,?,?,?) ON CONFLICT(account, kind, name) "
+                 "DO UPDATE SET data=excluded.data, updated=excluded.updated", (account, kind, name, json.dumps(data), time.time()))
+
+
+def item_delete(account, kind, name):
+    return db().execute("DELETE FROM items WHERE account=? AND kind=? AND name=?", (account, kind, name)).rowcount > 0
+
+
+# ---------- background jobs ----------
+def _job_row(r):
+    d = dict(r)
+    for k in ("request", "result"):
+        if k in d:
+            d[k] = json.loads(d[k]) if d[k] else None
+    return d
+
+
+def job_create(account, request, tag=None):
+    jid = "j_" + secrets.token_hex(8)
+    db().execute("INSERT INTO jobs(id, account, tag, status, request, created) VALUES(?,?,?,'queued',?,?)",
+                 (jid, account, tag, json.dumps(request), time.time()))
+    return jid
+
+
+def job_next():
+    r = db().execute("SELECT * FROM jobs WHERE status='queued' ORDER BY created, rowid LIMIT 1").fetchone()
+    return _job_row(r) if r else None
+
+
+def job_start(jid):
+    return db().execute("UPDATE jobs SET status='running', started=?, attempts=attempts+1 WHERE id=? AND status='queued'",
+                        (time.time(), jid)).rowcount > 0
+
+
+def job_finish(jid, status, result=None, error=None):
+    db().execute("UPDATE jobs SET status=?, result=?, error=?, finished=? WHERE id=?",
+                 (status, json.dumps(result) if result else None, error, time.time(), jid))
+
+
+def job_get(account, jid):
+    r = db().execute("SELECT * FROM jobs WHERE id=? AND account=?", (jid, account)).fetchone()
+    return _job_row(r) if r else None
+
+
+def job_list(account, status=None, limit=200):
+    rows = db().execute("SELECT id, tag, status, error, created, started, finished FROM jobs WHERE account=? AND (? IS NULL OR status=?) "
+                        "ORDER BY created DESC, rowid DESC LIMIT ?", (account, status, status, limit))
+    return [dict(r) for r in rows]
+
+
+def jobs_open(account):
+    return db().execute("SELECT COUNT(*) FROM jobs WHERE account=? AND status IN ('queued', 'running')", (account,)).fetchone()[0]
+
+
+def job_delete(jid):
+    db().execute("DELETE FROM jobs WHERE id=?", (jid,))
+
+
+def jobs_recover():
+    """After a restart: run interrupted jobs again, but give up on one that was interrupted three times."""
+    db().execute("UPDATE jobs SET status='failed', error='interrupted three times', finished=? WHERE status='running' AND attempts>=3", (time.time(),))
+    db().execute("UPDATE jobs SET status='queued', started=NULL WHERE status='running'")
+
+
+def jobs_prune(days=7):
+    db().execute("DELETE FROM jobs WHERE finished IS NOT NULL AND finished < ?", (time.time() - days * 86400,))

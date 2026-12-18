@@ -645,11 +645,27 @@ def _think_off(model, j):
     return True
 
 
+MAX_BODY = 4 * 2**20
+busy = {}                                # running handler -> account, for the per-account limit
+
+
 def abortable(handler):
     """Stop the work when the client disconnects before the response starts. Starlette does not do this for
     non-streamed responses, so a script that timed out would leave the model generating for nobody."""
     async def wrapped(request):
-        await request.body()                          # cached by Starlette; afterwards only a disconnect can arrive
+        too_big = _err(413, f"the request is larger than {MAX_BODY // 2**20} MB", "too_large")
+        if int(request.headers.get("content-length") or 0) > MAX_BODY:
+            return too_big
+        if len(await request.body()) > MAX_BODY:      # cached by Starlette; afterwards only a disconnect can arrive
+            return too_big
+        acc = _account(request)
+        if acc and not _admin(acc) and request.method == "POST":
+            n, cap = sum(v == acc["name"] for v in busy.values()), A.settings()["max_requests"]
+            if n >= cap:
+                return _err(429, f"this account already has {n} requests running or waiting (limit {cap}); "
+                                 "wait for one, or queue work with POST /v1/jobs", "rate_limit")
+        key = object()
+        busy[key] = acc["name"] if acc else None
         task = asyncio.ensure_future(handler(request))
         try:
             while not (await asyncio.wait({task}, timeout=1))[0]:
@@ -660,6 +676,7 @@ def abortable(handler):
             return task.result()
         finally:
             task.cancel()
+            busy.pop(key, None)
     return wrapped
 
 
@@ -668,14 +685,17 @@ MAX_TOOL_STEPS = 6                       # model turns with tool calls per reque
 agents = {}                              # key -> {"client_id", "account", "cancelled"}: running loops, for cancel()
 
 
-def _tool_names(spec, messages):
+def _tool_names(spec, messages, acc):
     texts = [m["content"] for m in messages if m.get("role") == "user" and isinstance(m.get("content"), str)]
-    return T.select(spec, texts)
+    return T.select(spec, texts, P.custom_tools(acc))
 
 
-def _tool_body(body, names):
+def _tool_body(body, names, extra):
     """Request body with the tool definitions and the rules for using them added to the system prompt."""
-    b = {**body, "tools": [T.schema(n) for n in names], "stream": True, "cache_prompt": True, "timings_per_token": True}
+    b = {**body, "stream": True, "cache_prompt": True, "timings_per_token": True}
+    if not names:
+        return b
+    b["tools"] = [T.schema(n, extra) for n in names]
     msgs = list(b["messages"])
     if msgs and msgs[0].get("role") == "system" and isinstance(msgs[0].get("content"), str):
         msgs[0] = {**msgs[0], "content": msgs[0]["content"].rstrip() + "\n\n" + T.NOTE}
@@ -689,8 +709,9 @@ async def _agent(acc, path, body, names, want, keep, client_id=None):
     """Yields chat.completion.chunk dicts. Text streams as usual. After each round of tool calls there is one extra
     chunk with empty "choices" and "tool_messages" (the messages to keep in the history) and "tool_runs" (for display);
     whatever text came before it belongs to those messages, not to the answer. Failures yield {"error": ...}."""
-    body = _tool_body(body, names)
-    me = {"client_id": client_id, "account": acc["name"], "cancelled": False}
+    extra = P.custom_tools(acc)
+    body = _tool_body(body, names, extra)
+    me = {"client_id": client_id[:64] if client_id else None, "account": acc["name"], "cancelled": False}
     agents[id(me)] = me
     total = {"prompt_n": 0, "predicted_n": 0, "prompt_ms": 0.0, "predicted_ms": 0.0}
     cached = None
@@ -767,7 +788,8 @@ async def _agent(acc, path, body, names, want, keep, client_id=None):
             elif calls and finish != "length" and step < MAX_TOOL_STEPS:
                 calls = [calls[k] for k in sorted(calls)]
                 t0 = time.time()
-                results = await asyncio.gather(*(T.run(c["name"], c["arguments"]) for c in calls))
+                results = await asyncio.gather(*(T.run(c["name"], c["arguments"], extra) if c["name"] in names
+                                                 else T.run("", {}) for c in calls))
                 msg = {"role": "assistant", "content": text, "tool_calls": [
                     {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["arguments"]}} for c in calls]}
                 if think:
@@ -775,7 +797,7 @@ async def _agent(acc, path, body, names, want, keep, client_id=None):
                 new = [msg] + [{"role": "tool", "tool_call_id": c["id"], "content": T.render(r)} for c, r in zip(calls, results)]
                 body["messages"] = body["messages"] + new
                 yield {"object": "chat.completion.chunk", "choices": [], "tool_messages": new, "tool_runs": [
-                    {"name": c["name"], "arguments": c["arguments"], "result": r, "source": (T.TOOLS.get(c["name"]) or {}).get("host")}
+                    {"name": c["name"], "arguments": c["arguments"], "result": r, "source": (T.TOOLS.get(c["name"]) or extra.get(c["name"]) or {}).get("host")}
                     for c, r in zip(calls, results)], "tool_seconds": round(time.time() - t0, 2)}
                 if not me["cancelled"]:
                     continue
@@ -825,7 +847,7 @@ async def _agent_response(request, acc, path, j, spec, want, keep, stream):
     if not isinstance(msgs, list) or not msgs or not all(isinstance(m, dict) for m in msgs):
         return _err(400, '"messages" is required', "bad_request")
     try:
-        names = _tool_names(spec, msgs)
+        names = _tool_names(spec, msgs, acc)
     except ValueError as e:
         return _err(400, str(e), "bad_request")
     gen = _agent(acc, path, j, names, want, keep, request.headers.get("x-client-id"))
@@ -839,14 +861,19 @@ async def _agent_response(request, acc, path, j, spec, want, keep, stream):
     r, e = await _agent_collect(gen)
     if e:
         return _err_dict(e)
+    return JSONResponse(_completion(r))
+
+
+def _completion(r):
+    """An OpenAI chat.completion from the result of _agent_collect."""
     tm, m = r["timings"], {"role": "assistant", "content": r["content"]}
     if r["reasoning"]:
         m["reasoning_content"] = r["reasoning"]
     n_in = (tm["cache_n"] or 0) + tm["prompt_n"]
-    return JSONResponse({"object": "chat.completion", "model": r["model"], "created": int(time.time()), "timings": tm,
+    return {"object": "chat.completion", "model": r["model"], "created": int(time.time()), "timings": tm,
                          "choices": [{"index": 0, "message": m, "finish_reason": r["finish_reason"]}],
                          "usage": {"prompt_tokens": n_in, "completion_tokens": tm["predicted_n"], "total_tokens": n_in + tm["predicted_n"]},
-                         "tools_loaded": r["tools_loaded"], "tool_runs": r["tool_runs"], "tool_messages": r["tool_messages"]})
+                         "tools_loaded": r["tools_loaded"], "tool_runs": r["tool_runs"], "tool_messages": r["tool_messages"]}
 
 
 async def tools_list(request):
@@ -854,9 +881,13 @@ async def tools_list(request):
     if not _authorized(request):
         return _err(401, "invalid or missing API key", "auth")
     q = request.query_params.get("q")
-    names = [n for n, _ in T.search(q)] if q else list(T.TOOLS)
-    return JSONResponse({"sets": {s: [n for n, t in T.TOOLS.items() if t["set"] == s] for s in T.SETS}, "always": T.ALWAYS, "tools": [
-        {"name": n, "set": T.TOOLS[n]["set"], "sends_arguments_to": T.TOOLS[n]["host"], **{k: v for k, v in T.schema(n)["function"].items() if k != "name"}}
+    extra = P.custom_tools(request.state.acc)
+    cat = {**T.TOOLS, **extra}
+    names = [n for n, _ in T.search(q, extra=extra)] if q else list(cat)
+    return JSONResponse({"sets": {s: [n for n, t in cat.items() if t["set"] == s] for s in sorted({t["set"] for t in cat.values()})},
+                         "always": T.ALWAYS, "tools": [
+        {"name": n, "set": cat[n]["set"], "custom": n in extra, "only_by_name": bool(cat[n].get("manual")), "sends_arguments_to": cat[n]["host"],
+         **{k: v for k, v in T.schema(n, extra)["function"].items() if k != "name"}}
         for n in names]})
 
 
@@ -865,10 +896,11 @@ async def tool_call(request):
     if not _authorized(request):
         return _err(401, "invalid or missing API key", "auth")
     name = request.path_params["name"]
-    if name not in T.TOOLS:
+    extra = P.custom_tools(request.state.acc)
+    if name not in T.TOOLS and name not in extra:
         return _err(404, f"no tool {name!r}; see GET /v1/tools", "not_found")
-    r = await T.run(name, await _json(request))
-    return JSONResponse(r, status_code=400 if set(r) == {"error"} else 200)
+    r = await T.run(name, await _json(request), extra)
+    return JSONResponse(r, status_code=400 if isinstance(r, dict) and set(r) == {"error"} else 200)
 
 
 async def proxy(request):
@@ -892,6 +924,12 @@ async def proxy(request):
     try:
         j = json.loads(body)
         stream = bool(j.get("stream"))
+        if path == "/v1/chat/completions" and ("profile" in j or "think" in j):
+            try:
+                P.expand(acc, j)
+            except ValueError as ex:
+                return _err(400, str(ex), "bad_request")
+            body = json.dumps(j).encode()
         if "use_tools" in j:                  # gateway extension: "auto", "all" or a list of tools/sets
             use_tools = j.pop("use_tools")
             body = json.dumps(j).encode()
@@ -995,34 +1033,40 @@ async def proxy(request):
     return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
+async def cancel_matching(match):
+    """Stop all running requests whose record matches; returns how many. Closing the upstream stream makes
+    llama-server free the slot."""
+    hit = set()
+    for a in list(agents.values()):                  # tool loops and jobs: also stop between two model turns
+        if match(a) and not a["cancelled"]:
+            a["cancelled"] = True
+            hit.add(a["client_id"] or id(a))
+    for rid, info in list(inflight.items()):
+        if match(info) and not info.get("cancelled"):
+            info["cancelled"] = True
+            hit.add(info.get("client_id") or rid)
+            if info.get("resp") is not None:
+                with contextlib.suppress(Exception):
+                    await info["resp"].aclose()
+    return len(hit)
+
+
 async def cancel(request):
-    """POST /admin/cancel {"client_id": "..."}: stop the requests sent with that X-Client-Id header. Closing the
-    upstream stream makes llama-server free the slot. Needed because a browser's abort does not always reach the
-    gateway (VS Code port forwarding keeps the connection open), and the model would keep generating."""
+    """POST /v1/cancel {"client_id": "..."}: stop the requests sent with that X-Client-Id header; {"all": true}: all
+    running requests of this account. Needed because a disconnect does not always reach the gateway (VS Code port
+    forwarding keeps the connection open). Admins can stop a client_id of any account."""
     if not _authorized(request):
         return _err(401, "invalid or missing API key", "auth")
-    try:
-        cid = str((await request.json()).get("client_id", ""))
-    except Exception:
-        cid = ""
+    acc, j = request.state.acc, await _json(request)
+    j = j if isinstance(j, dict) else {}
+    cid = j.get("client_id")
+    if j.get("all") is True:
+        return JSONResponse({"cancelled": await cancel_matching(lambda i: i.get("account") == acc["name"])})
     if not cid:
-        return _err(400, '"client_id" is required', "bad_request")
-    n = 0
-    for a in list(agents.values()):                  # tool loops: also stop between two model turns
-        if a["client_id"] == cid and (_admin(request.state.acc) or a["account"] == request.state.acc["name"]):
-            a["cancelled"] = True
-            n = 1 if not any(i.get("client_id") == cid for i in inflight.values()) else 0
-    for info in list(inflight.values()):
-        if info.get("client_id") == cid and not info.get("cancelled") and (
-                _admin(request.state.acc) or info.get("account") == request.state.acc["name"]):
-            info["cancelled"] = True
-            n += 1
-            if info.get("resp") is not None:
-                try:
-                    await info["resp"].aclose()
-                except Exception:
-                    pass
-    return JSONResponse({"cancelled": n})
+        return _err(400, '"client_id" or "all": true is required', "bad_request")
+    cid = str(cid)[:64]
+    return JSONResponse({"cancelled": await cancel_matching(
+        lambda i: i.get("client_id") == cid and (_admin(acc) or i.get("account") == acc["name"]))})
 
 
 # ---------- tasks: fixed instructions + output schema, only the input changes ----------
@@ -1398,6 +1442,13 @@ async def admin_settings(request):
         return _err(400, f"unknown setting(s) {sorted(bad)}", "bad_request")
     if "allowed_models" in j and (not isinstance(j["allowed_models"], list) or set(j["allowed_models"]) - set(_all_models())):
         return _err(400, f"allowed_models must be a list of models from models.toml: {', '.join(_all_models())}", "bad_request")
+    if "tool_hosts" in j:
+        if not isinstance(j["tool_hosts"], list) or not all(isinstance(h, str) and re.fullmatch(r"[A-Za-z0-9.-]+:\d{1,5}", h) for h in j["tool_hosts"]):
+            return _err(400, 'tool_hosts must be a list of "host:port", for example ["127.0.0.1:9000"]', "bad_request")
+        j["tool_hosts"] = [h.lower() for h in j["tool_hosts"]]
+    for k in ("max_requests", "max_queued_jobs"):
+        if k in j and (isinstance(j[k], bool) or not isinstance(j[k], int) or not 1 <= j[k] <= 10000):
+            return _err(400, f"{k} must be a whole number from 1 to 10000", "bad_request")
     return JSONResponse(A.set_settings(j))
 
 
@@ -1405,7 +1456,7 @@ async def admin_settings(request):
 # The history is sent back exactly as generated (thinking included), so llama-server reuses its KV cache: a new
 # message only costs its own tokens. Rewind / regenerate / fork / "save": false keep the earlier prefix identical.
 chat_locks = collections.defaultdict(asyncio.Lock)
-CHAT_FIELDS = {"title", "model", "system", "settings"}
+CHAT_FIELDS = {"title", "model", "system", "settings"}        # POST also takes "profile": copies its prompt and settings
 
 
 def _chat_opts(chat, j):
@@ -1432,7 +1483,7 @@ async def _chat_complete(acc, path, chat, messages, opts, client_id=None, contin
         return None, e
     if opts.get("use_tools"):
         try:
-            names = _tool_names(opts["use_tools"], messages)
+            names = _tool_names(opts["use_tools"], messages, acc)
         except ValueError as ex:
             return None, _err(400, str(ex), "bad_request")
         cfg = _models()[want or _primary() or _config().get("MODEL")]
@@ -1517,6 +1568,13 @@ async def chats(request):
     if request.method == "GET":
         return JSONResponse({"chats": A.chat_list(acc["name"])})
     j = await _json(request) or {}
+    if j.get("profile"):
+        p = P.visible(acc["name"], "profile").get(j.pop("profile"))
+        if p is None:
+            return _err(404, "no such profile", "not_found")
+        j = {**({"model": p["model"]} if p.get("model") else {}), **j,
+             "system": "\n\n".join(x for x in (P.profile_system(p), j.get("system") or "") if x),
+             "settings": {**{k: p[k] for k in A.CHAT_SETTINGS if k in p}, **(j.get("settings") or {})}}
     if set(j) - CHAT_FIELDS:
         return _err(400, f"unknown field(s) {sorted(set(j) - CHAT_FIELDS)}; allowed: {sorted(CHAT_FIELDS)}", "bad_request")
     if j.get("model"):
@@ -1653,7 +1711,11 @@ async def page(request):
     name = request.path_params.get("name", "chat")
     if name not in ("chat", "dashboard"):
         return Response("not found", status_code=404)
-    return FileResponse(ROOT / "web" / f"{name}.html", headers={"Cache-Control": "no-store"})
+    return FileResponse(ROOT / "web" / f"{name}.html", headers={
+        "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
+        # no foreign scripts, images or connections, and no framing: text in an answer cannot carry the key away
+        "Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+                                   "img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"})
 
 
 @contextlib.asynccontextmanager
@@ -1670,13 +1732,18 @@ async def lifespan(app):
         f.replace(TASKS / "admin" / f.name)
     A.db()
     A.registration_token()
+    A.jobs_recover()
+    P.wake = asyncio.Event()
     await _refresh_backend()
-    tasks = [asyncio.create_task(sampler()), asyncio.create_task(backend_poller()), asyncio.create_task(idle_watcher())]
+    tasks = [asyncio.create_task(sampler()), asyncio.create_task(backend_poller()), asyncio.create_task(idle_watcher()),
+             asyncio.create_task(P.worker())]
     yield
     for t in tasks:
         t.cancel()
     await client.aclose()
 
+
+import projects as P                     # needs the functions above
 
 app = Starlette(
     routes=[
@@ -1691,7 +1758,8 @@ app = Starlette(
         Route("/admin/settings", admin_settings, methods=["GET", "PUT"]),
         Route("/v1/register", register, methods=["POST"]),
         Route("/v1/me", me), Route("/v1/me/rotate", me_rotate, methods=["POST"]),
-        Route("/v1/tools", tools_list), Route("/v1/tools/{name}", tool_call, methods=["POST"]),
+        Route("/v1/cancel", cancel, methods=["POST"]),
+        Route("/v1/tools", tools_list), Route("/v1/tools/{name}", tool_call, methods=["POST"]), *P.routes,
         Route("/v1/chats", chats, methods=["GET", "POST"]),
         Route("/v1/chats/{cid}", chat_item, methods=["GET", "PATCH", "DELETE"]),
         Route("/v1/chats/{cid}/{action}", abortable(chat_action), methods=["POST"]),

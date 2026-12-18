@@ -1,0 +1,104 @@
+"""The real gateway app in-process, with temporary storage and a fake llama-server. Never touches the live server."""
+import asyncio, contextlib, json, os, sys, tempfile
+from pathlib import Path
+
+TMP = Path(tempfile.mkdtemp(prefix="llmtest-"))
+(TMP / "key").write_text("master-key\n")
+os.environ["LLM_KEYFILE"] = str(TMP / "key")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "gateway"))
+import httpx
+import accounts as A
+A.DB, A.REG_TOKEN_FILE = TMP / "data" / "t.db", TMP / "register_token"
+import app as G
+import tools as T
+G.TASKS, G.RUNM, G.REQLOG = TMP / "tasks", TMP / "run", TMP / "requests.jsonl"
+G.RUNM.mkdir()
+
+MODEL = "lfm2.5-8b-a1b"
+seen = []                       # every body the fake model received
+script = []                     # replies to give, in order: str, {"call": name, "args": {...}}, or "SLOW"
+open_streams = [0]
+
+
+def chunk(delta, finish=None, **kw):
+    return b"data: " + json.dumps({"choices": [{"index": 0, "delta": delta, "finish_reason": finish}], **kw}).encode() + b"\n\n"
+
+
+class Stream(httpx.AsyncByteStream):
+    def __init__(self, r): self.r = r
+    async def __aiter__(self):
+        open_streams[0] += 1
+        tm = {"prompt_n": 5, "cache_n": 3, "predicted_n": 2, "prompt_ms": 10.0, "predicted_ms": 10.0}
+        try:
+            if self.r == "SLOW":
+                for _ in range(400):
+                    yield chunk({"content": "x"}); await asyncio.sleep(0.05)
+            if isinstance(self.r, dict):
+                a = json.dumps(self.r["args"])
+                yield chunk({"tool_calls": [{"index": 0, "id": "c1", "type": "function", "function": {"name": self.r["call"], "arguments": a[:3]}}]})
+                yield chunk({"tool_calls": [{"index": 0, "function": {"arguments": a[3:]}}]})
+                yield chunk({}, "tool_calls", timings=tm)
+            else:
+                yield chunk({"content": self.r[:2]}); yield chunk({"content": self.r[2:]}); yield chunk({}, "stop", timings=tm)
+            yield b"data: [DONE]\n\n"
+        finally:
+            open_streams[0] -= 1
+
+
+project_calls = []
+
+
+async def backend(request):
+    if request.url.port == 9999:                       # a project's own API
+        project_calls.append((request.method, str(request.url), request.headers.get("x-key"), request.content.decode()))
+        if "moved" in request.url.path:
+            return httpx.Response(302, headers={"location": "http://127.0.0.1:9434/secret"})
+        return httpx.Response(200, json={"stock": 7})
+    if not request.url.path.endswith("/chat/completions"):
+        return httpx.Response(200, json={"path": request.url.path})
+    b = json.loads(request.content); seen.append(b)
+    r = script.pop(0) if script else "hello"
+    if b.get("stream"):
+        return httpx.Response(200, stream=Stream(r))
+    return httpx.Response(200, json={"choices": [{"index": 0, "message": {"role": "assistant", "content": r}, "finish_reason": "stop"}],
+                                     "timings": {"prompt_n": 5, "cache_n": 3, "predicted_n": 2, "prompt_ms": 10, "predicted_ms": 10}})
+
+
+async def _ensure(model=None, rid=None): return model or MODEL
+G.ensure_loaded = _ensure
+G._loaded = lambda: {MODEL: 1}
+G._models = lambda: {k: v for k, v in G._all_models().items() if k in (MODEL, "qwen3.5-4b")}
+G._url = lambda name: "http://backend:1"
+_Client = httpx.AsyncClient
+
+
+class ToolClient(_Client):                             # the client tools.py opens for project APIs
+    def __init__(self, **kw): super().__init__(**{**kw, "transport": httpx.MockTransport(backend)})
+
+
+T.httpx = type("H", (), {"AsyncClient": ToolClient, "HTTPError": httpx.HTTPError})
+
+
+@contextlib.asynccontextmanager
+async def server():
+    A.db(); A.registration_token()
+    G.life_lock = asyncio.Lock()
+    G.client = _Client(transport=httpx.MockTransport(backend))
+    G.P.wake = asyncio.Event()
+    w = asyncio.create_task(G.P.worker())
+    async with _Client(transport=httpx.ASGITransport(app=G.app), base_url="http://t", timeout=20) as c:
+        async def call(method, path, body=None, key="master-key", **h):
+            r = await c.request(method, path, json=body, headers={**({"Authorization": f"Bearer {key}"} if key else {}), **h})
+            try: return r.status_code, r.json()
+            except ValueError: return r.status_code, r.text
+        call.raw = c
+        yield call
+    w.cancel()
+
+
+fails = []
+def ok(cond, msg, *info):
+    print(("PASS " if cond else "FAIL ") + msg, *(info if not cond else ()), flush=True)
+    if not cond: fails.append(msg)
+def done():
+    print(f"{len(fails)} FAILED" if fails else "ALL PASSED"); sys.exit(bool(fails))
