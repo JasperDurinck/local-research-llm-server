@@ -42,7 +42,7 @@ async def me(request, acc, j):
     a = A.get(acc["name"]) or {}
     return {"name": acc["name"], "role": acc["role"], "email": a.get("email"), "models": G._allowed(acc), "built_in_admin": acc["name"] == "admin", "viewing_as_user": bool(acc.get("viewing")),
             "has_password": A.has_password(acc["name"]), "prompts_are_logged": s["log_content"],
-            "tier": pol["tier"] if len(s["tiers"]) > 1 else None, "may": {"tools": pol["tools"], "own_tools": pol["own_tools"], "jobs": pol["max_queued_jobs"] > 0, "agents": pol["agents"], "priority": pol["priority"]},
+            "tier": pol["tier"] if len(s["tiers"]) > 1 else None, "bookings": pol["bookings"] if s["bookings"]["enabled"] else None, "may": {"tools": pol["tools"], "own_tools": pol["own_tools"], "jobs": pol["max_queued_jobs"] > 0, "agents": pol["agents"], "priority": pol["priority"]},
             "limits": {"max_requests": pol["max_requests"] or None, "tokens_per_day": pol["tokens_per_day"] or None, "own_tokens_per_day": a.get("self_limit") or 0,
                        "tokens_today": A.tokens_today(acc["name"]), "max_keep_alive_min": pol["max_keep_alive_min"]}}
 
@@ -89,10 +89,22 @@ async def my_request(request, acc, j):
     return r or G._err(404, "no such request of yours", "not_found")
 
 
+def wait_estimate(w):
+    """Rough waiting time: how long recent requests of this model took, times those in front, divided by its slots. None without data."""
+    took = [r["total_s"] - (r.get("queue_s") or 0) for r in list(G.requests_log)[-200:] if r.get("model") == w["model"] and r["status"] == 200 and r.get("total_s")][-20:]
+    if len(took) < 3:
+        return None
+    n = sum(i["slots"] for i in G._instances(w["model"]))
+    return round(sum(took) / len(took) * ((w["position"] - 1) // max(1, n) + 0.5))
+
+
 @handler(admin=False)
 async def queue(request, acc, j):
     """Where my requests are in the queue; other accounts only as numbers."""
     v = G.sched.view()
+    for w in v["queue"]:
+        w["about_s"] = wait_estimate(w)
+    v["booked"], v["paused"] = G.B.message(acc, None) if v["waiting"] else None, G.R.view()
     return {**v, "queue": v["queue"] if G._admin(acc) else [w for w in v["queue"] if w["account"] == acc["name"]]}
 
 

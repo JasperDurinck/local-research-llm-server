@@ -28,7 +28,7 @@ async def _backend(acc, model, path, body):
         return None, e
     status = 499
     try:
-        r = await G.client.post(G._url(name) + path, json=body, headers={"Authorization": f"Bearer {G.BKEY}"}, timeout=60)
+        r = await G.client.post(G._rurl(rid) + path, json=body, headers={"Authorization": f"Bearer {G.BKEY}"}, timeout=60)
         status = r.status_code
         return ({**r.json(), "model": name}, None) if status == 200 else (None, G._err(400, r.text[:300], "backend"))
     except httpx.HTTPError as ex:

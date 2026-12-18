@@ -55,6 +55,8 @@ def _int(lo, hi):
 
 def _cores(v):
     v = str(v).replace(" ", "")
+    if v == "auto":
+        return v
     if not re.fullmatch(r"\d+(-\d+)?(,\d+(-\d+)?)*", v) or not cores(v) or max(cores(v)) >= CPUS:
         raise ValueError(f"must list cores 0 to {CPUS - 1}, for example 4-7 or 0,2,4")
     return v
@@ -67,6 +69,19 @@ def _hours(v):
     return v
 
 
+def _programs(v):
+    v = ", ".join(x.strip() for x in str(v).split(",") if x.strip())
+    if v and not re.fullmatch(r"[\w.+-]{1,15}(, [\w.+-]{1,15}){0,19}", v):
+        raise ValueError("must be program names of at most 15 characters, separated by commas")
+    return v
+
+
+def _choice01(v):
+    if str(v) not in ("0", "1"):
+        raise ValueError("must be 0 or 1")
+    return str(v)
+
+
 def _choice(*xs):
     def check(v):
         if v not in xs:
@@ -76,6 +91,9 @@ def _choice(*xs):
 
 
 def cores(spec):
+    """Core numbers of "4-7" or "0,2"; "auto" = the cores this process was given, for example by Slurm."""
+    if spec == "auto":
+        return sorted(os.sched_getaffinity(0))
     out = []
     for part in str(spec).split(","):
         a, _, b = part.partition("-")
@@ -86,9 +104,18 @@ def cores(spec):
 # key -> (check, label, explanation, when it takes effect)
 SETTINGS = {
     "MODEL": (None, "Default model", "used when a request names no model", "now"),
-    "CORES": (_cores, "CPU cores", "cores the models may use, for example 4-7", "load"),
-    "THREADS": (_int(1, 1024), "Threads", "usually the number of cores above", "load"),
+    "CORES": (_cores, "CPU cores", "cores the models may use, for example 4-7; auto = those this server was given, for example by Slurm", "load"),
+    "THREADS": (_int(1, 1024), "Cores per copy", "each copy of a model uses this many; with 16 cores and 4 here, up to 4 copies can work side by side", "load"),
     "NICE": (_int(0, 19), "CPU priority", "0 = normal, 19 = give way to every other program", "load"),
+    "PAUSE_CPU": (_int(0, 100), "Pause for other programs (%)", "freeze the models while others use more than this share of their cores; 0 = never", "now"),
+    "PAUSE_AFTER_S": (_int(1, 3600), "Pause after (s)", "other work must last this long first", "now"),
+    "RESUME_AFTER_S": (_int(1, 86400), "Go on after (s)", "so long it must be quiet again", "now"),
+    "PAUSE_FOR": (_programs, "Programs that go first", "names, for example gromacs, python3; the models pause as long as one of them runs", "now"),
+    "BACKGROUND": (_choice01, "Background mode", "1 = the models only get processor time that nobody else wants", "now"),
+    "POLITE_HOURS": (_hours, "Only in these hours", "pausing and background mode apply for example 8-18; empty = always", "now"),
+    "LEAVE_FREE_GB": (_int(0, 4096), "Memory to leave free (GB)", "idle models are unloaded when less is free for others; 0 = off", "now"),
+    "COPY_WAIT_S": (_int(1, 86400), "Extra copy after waiting (s)", "start another copy of a model when requests wait longer, if cores and memory are free", "now"),
+    "COPY_IDLE_MIN": (_int(1, 100000), "Remove extra copy after (min)", "without work", "now"),
     "MEM_CAP_GB": (_int(1, 4096), "Memory limit (GB)", "for all loaded models together; the newest model is stopped above it", "load"),
     "PARALLEL": (_int(1, 64), "Slots per model", "requests one model handles at the same time", "load"),
     "CTX_PER_SLOT": (_int(512, 1048576), "Context per slot (tokens)", "longest prompt + answer; costs memory", "load"),
@@ -105,7 +132,7 @@ SETTINGS = {
 }
 # fields of a model an admin may change; None = back to the default
 MODEL_FIELDS = {"parallel": _int(1, 64), "ctx_per_slot": _int(512, 1048576), "max_tokens": _int(16, 1048576),
-                "device": _choice("cpu", "gpu"), "notes": str, "chat": bool}
+                "device": _choice("cpu", "gpu"), "copies": _int(1, 64), "notes": str, "chat": bool}
 
 
 def _file(name):
@@ -252,7 +279,7 @@ if __name__ == "__main__":
     a = sys.argv[1:]
     try:
         if a[:1] == ["env"]:
-            print("\n".join(f"{k}={shlex.quote(v)}" for k, v in config().items() if re.fullmatch(r"[A-Z_]+", k)))
+            print("\n".join(f"{k}={shlex.quote(','.join(map(str, cores(v))) if k == 'CORES' else v)}" for k, v in config().items() if re.fullmatch(r"[A-Z_]+", k)))
         elif a[:1] == ["model"] and len(a) in (2, 3):
             m = models()
             if a[1] not in m:

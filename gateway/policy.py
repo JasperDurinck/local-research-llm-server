@@ -12,7 +12,7 @@ NAME = re.compile(r"^[a-z][a-z0-9_-]{0,29}$")
 ORDER = {"first": -1, "normal": 0, "last": 1}
 FIELDS = {"models": "models it may use", "max_requests": "requests at the same time", "tokens_per_day": "tokens per day; 0 = no limit",
           "max_queued_jobs": "unfinished background jobs; 0 = none allowed", "max_keep_alive_min": "longest keep-alive in minutes", "priority": "first, normal or last in the queue",
-          "tools": "built-in tools and sets it may use", "own_tools": "may register its own API as tools", "agents": "depth, calls and tokens for agents that call agents"}
+          "tools": "built-in tools and sets it may use", "bookings": "no, ask (an admin approves) or auto", "own_tools": "may register its own API as tools", "agents": "depth, calls and tokens for agents that call agents"}
 AGENTS = {"depth": (0, 5), "calls": (0, 100), "tokens": (0, 10_000_000)}
 
 
@@ -27,6 +27,8 @@ def check_rules(r, models):
         raise ValueError("models must be a list of known models")
     if "priority" in r and r["priority"] not in ORDER:
         raise ValueError("priority must be first, normal or last")
+    if "bookings" in r and r["bookings"] not in ("no", "ask", "auto"):
+        raise ValueError("bookings must be no, ask or auto")
     if "own_tools" in r and not isinstance(r["own_tools"], bool):
         raise ValueError("own_tools must be true or false")
     if "tools" in r and not (isinstance(r["tools"], list) and all(t in T.TOOLS or t in T.SETS for t in r["tools"])):
@@ -53,7 +55,7 @@ def of(acc):
     """The rules that hold for this account now."""
     s = A.settings()
     if acc["role"] == "admin":
-        p = {"models": None, "max_requests": 0, "tokens_per_day": 0, "max_queued_jobs": s["max_queued_jobs"], "max_keep_alive_min": None, "priority": "normal", "tools": None,
+        p = {"models": None, "max_requests": 0, "tokens_per_day": 0, "max_queued_jobs": s["max_queued_jobs"], "max_keep_alive_min": None, "priority": "normal", "tools": None, "bookings": "auto",
              "own_tools": True, "agents": {**s["agents"], "depth": max(s["agents"]["depth"], 1)}, "tier": None}
         own = {k: v for k, v in (acc.get("limits") or {}).items() if k == "tokens_per_day"}
     else:
@@ -61,7 +63,7 @@ def of(acc):
         tier = acc.get("tier") if acc.get("tier") in tiers else s["default_tier"]
         r = tiers.get(tier, {})
         p = {"models": s["allowed_models"], "max_requests": s["max_requests"], "tokens_per_day": s["tokens_per_day"], "max_queued_jobs": s["max_queued_jobs"],
-             "max_keep_alive_min": s["max_keep_alive_min"], "priority": "normal", "tools": None, "own_tools": True, **{k: v for k, v in r.items() if k != "agents"},
+             "max_keep_alive_min": s["max_keep_alive_min"], "priority": "normal", "tools": None, "bookings": "ask", "own_tools": True, **{k: v for k, v in r.items() if k != "agents"},
              "agents": {**s["agents"], **r.get("agents", {})}, "tier": tier}
         own = {k: v for k, v in (acc.get("limits") or {}).items() if k in FIELDS and v not in (None, [])}
     p.update(own)

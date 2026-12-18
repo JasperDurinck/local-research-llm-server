@@ -10,7 +10,7 @@ def ok(c, m, *i):
 
 async def main():
     now = [0.0]; order = []
-    def new(slots=1, **k): order.clear(); return Scheduler(lambda m: slots, clock=lambda: now[0], **k)
+    def new(slots=1, **k): order.clear(); dev = k.pop("device", lambda m: "cpu"); return Scheduler(lambda m: [{"id": m, "slots": slots, "group": dev(m)}], clock=lambda: now[0], **k)
     async def ask(s, name, model="a", acc=None, prio=1):
         t = await s.acquire(model, acc or name, prio); order.append(name); return t
     async def start(s, *asks):
@@ -34,6 +34,13 @@ async def main():
     s = new(max_queue=lambda: 2); ts = await start(s, ("1",), ("2",), ("3",), ("4",)); ok(isinstance(ts[3].exception(), QueueFull) and len(s.waiting) == 2, "full queue refuses")
     ts[1].cancel(); await asyncio.sleep(0.01); ok(len(s.waiting) == 1 and len(s.running) == 1, "a client that leaves is removed"); await drain(s); ok(order == ["1", "3"], "and the next one goes on")
     ok(s.release(999) is None and not s.running, "releasing twice does no harm")
+
+    two = lambda m: [{"id": m, "slots": 2, "group": 0}, {"id": m + "@2", "slots": 2, "group": 1}] if m == "a" else [{"id": m, "slots": 1, "group": 0}]
+    s = new(); s.instances = two; ts = await start(s, *[(f"r{i}",) for i in range(5)]); ok(len(s.running) == 4 and sorted(r["inst"] for r in s.running.values()) == ["a", "a", "a@2", "a@2"], "two copies share the work", s.view())
+    await drain(s); s = new(); s.instances = two; t = await s.acquire("a", "u", 1, "talk"); first = s.inst(t); s.release(t); o = await s.acquire("a", "v"); hits = []
+    for _ in range(4): t = await s.acquire("a", "u", 1, "talk"); hits.append(s.inst(t)); s.release(t)
+    ok(set(hits) == {first}, "a conversation returns to its copy", hits); s = new(); s.instances = two; await start(s, ("a1",), ("a2",), ("b1", "b"), ("a3",), ("a4",)); ok("b1" not in order and "a3" in order, "a model waiting for one core set does not block the other", order); await drain(s); ok("b1" in order and not s.waiting, "and gets its turn", order)
+    s = new(); s.instances = two; await start(s, *[(f"j{i}", "a", None, 2) for i in range(5)]); ok(len(s.running) == 3, "background work leaves one slot of all copies free", len(s.running)); await drain(s)
 
     rnd = random.Random(0); s = new(3); peak, models = [0], set(); lost = [0]
     async def client(i):

@@ -64,6 +64,7 @@ backend_info = {"up": False, "model": None, "slots_total": None, "n_ctx": None, 
 # on-demand state
 life_lock = None                 # asyncio.Lock: serialises loads and unloads
 last_used = {}                   # name -> end of its last request (or of its load), epoch s
+inst_used = {}                   # copy -> end of its last request
 keep_until = {}                  # name -> keep-alive deadline (epoch s); math.inf = until changed
 life = {"starting": None,        # model name while a load is running
         "starts": 0, "unloads": 0, "last_load_s": None, "last_error": None, "last_unload_reason": None}
@@ -98,6 +99,50 @@ def _device(name):
     return FAKE if name == FAKE else _all_models().get(name, {}).get("device") or _config().get("DEVICE", "cpu")
 
 
+def _base(inst):
+    """The model of a copy: "x@2" -> "x"."""
+    return inst.split("@")[0]
+
+
+def _copies(model):
+    """Running copies of a model, the first one first."""
+    return sorted((i for i in _loaded() if _base(i) == model), key=lambda i: int(i.partition("@")[2] or 1))
+
+
+def _max_copies(model):
+    return int(_all_models().get(model, {}).get("copies") or 1)
+
+
+def _core_groups():
+    return R.groups(C.cores(_config()["CORES"]), int(_config()["THREADS"]))
+
+
+def _group(inst):
+    if _device(_base(inst)) != "cpu":
+        return _device(_base(inst))
+    try:
+        return int((RUNM / f"{inst}.group").read_text())
+    except (OSError, ValueError):
+        return 0
+
+
+def _free_group(model):
+    """A core set no model uses, or None. On a GPU copies share the card."""
+    if _device(model) != "cpu":
+        return _device(model)
+    return R.free_group(len(_core_groups()), {_group(i) for i in _loaded()})
+
+
+def _instances(model):
+    """For the scheduler. A model that is not running (any more) counts as one copy, so the request goes on and gets a clear error."""
+    ins = [i for i in _copies(model) if backends.get(i, {}).get("up")] if model != FAKE else []
+    return [{"id": i, "slots": _slots(i), "group": _group(i)} for i in ins or [model]]
+
+
+def _inst_busy(inst):
+    return [k for k, v in inflight.items() if v.get("inst") == inst or not v.get("inst") and (v.get("model") or v.get("want")) == _base(inst) and "@" not in inst]
+
+
 def _slots(name):
     """Slots of the running server; before that, as configured."""
     if name == FAKE:
@@ -105,7 +150,7 @@ def _slots(name):
     try:
         return int((RUNM / f"{name}.slots").read_text())
     except (OSError, ValueError):
-        return int(_all_models().get(name, {}).get("parallel") or _config().get("PARALLEL", 4))
+        return int(_all_models().get(_base(name), {}).get("parallel") or _config().get("PARALLEL", 4))
 
 
 def _pid(name):
@@ -130,6 +175,11 @@ def _loaded():
     return out
 
 
+def _rurl(rid):
+    """Address of the copy that serves this request."""
+    return _url(inflight[rid].get("inst") or inflight[rid]["model"])
+
+
 def _url(name):
     if name == FAKE:
         return "http://fake"
@@ -142,7 +192,7 @@ def _url(name):
 def _primary():
     """The model a request without a known model name goes to: the most recently used loaded one."""
     names = list(_loaded())
-    return max(names, key=lambda n: last_used.get(n, 0)) if names else None
+    return _base(max(names, key=lambda n: last_used.get(_base(n), 0))) if names else None
 
 
 # ---------- system sampling (/proc) ----------
@@ -204,6 +254,8 @@ async def _refresh_one(name):
     b = backends.setdefault(name, {"up": False, "port": None, "slots_total": None, "n_ctx": None,
                                    "processing": 0, "deferred": 0})
     b["port"] = int(url.rsplit(":", 1)[1])
+    if R.pauser.paused and b["up"]:                # frozen: it cannot answer, but it is fine
+        return
     try:
         r = await client.get(f"{url}/health", headers=h, timeout=2)
         b["up"] = r.status_code == 200
@@ -252,10 +304,10 @@ class StartFailed(Exception):
     pass
 
 
-async def _run(script, *args):
+async def _run(script, *args, env=None):
     p = await asyncio.create_subprocess_exec(str(ROOT / "scripts" / script), *args, stdin=asyncio.subprocess.DEVNULL,
                                              stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-                                             start_new_session=True)   # detached from the gateway's session
+                                             start_new_session=True, env={**os.environ, **(env or {})})   # detached from the gateway's session
     limit = max(START_TIMEOUT_S, _cfg_float("LOAD_TIMEOUT_S", 360) + 30)
     try:
         out, _ = await asyncio.wait_for(p.communicate(), limit)
@@ -279,8 +331,8 @@ def _kept(name, now=None):
 
 
 def _need_bytes(name):
-    """RAM a model needs to load: file size + 2 GB (KV cache, buffers); same rule as backend.sh."""
-    return (ROOT / "models" / _models()[name]["file"]).stat().st_size + 2 * 2**30
+    """RAM a model needs to load: as measured before, else file size + 2 GB (KV cache, buffers)."""
+    return R.need_bytes(name, (ROOT / "models" / _models()[name]["file"]).stat().st_size)
 
 
 def _plan_room(want):
@@ -291,9 +343,9 @@ def _plan_room(want):
     if need > cap:
         raise StartFailed(f"{want} needs ~{need / 2**30:.1f} GB, above the {cap / 2**30:g} GB cap (MEM_CAP_GB)")
     loaded = {n: _rss(p) for n, p in _loaded().items() if n != want}
-    used, avail = sum(loaded.values()), _meminfo()["MemAvailable"]
+    used, avail = sum(loaded.values()), _meminfo()["MemAvailable"] - _cfg_float("LEAVE_FREE_GB", 0) * 2**30
     now = time.time()
-    free = sorted((n for n in loaded if not _wanted(n) and not _kept(n, now)), key=lambda n: last_used.get(n, 0))
+    free = sorted((n for n in loaded if not _inst_busy(n) and ("@" in n or not _wanted(n) and not _kept(n, now))), key=lambda n: ("@" not in n, last_used.get(_base(n), 0)))
     out = []
     while used + need > cap or need > avail:
         if not free:
@@ -305,10 +357,48 @@ def _plan_room(want):
     return out
 
 
+def _fits_beside(model):
+    """Room for one more copy without unloading anything."""
+    need = _need_bytes(model)
+    return need + _rss_backends() <= _cfg_float("MEM_CAP_GB", 20) * 2**30 and need <= _meminfo()["MemAvailable"] - _cfg_float("LEAVE_FREE_GB", 0) * 2**30
+
+
+async def _launch(inst):
+    """Run backend.sh for a copy, with its own cores if a set is free (else the first set, shared in turns)."""
+    gs, g = _core_groups(), _free_group(_base(inst))
+    i = g if isinstance(g, int) else 0
+    polite = P.in_hours(_config().get("POLITE_HOURS", ""), time.localtime().tm_hour)
+    return await _run("backend.sh", inst, env={"LLM_CORES": ",".join(map(str, gs[i])), "LLM_GROUP": str(i), "LLM_NEED_KB": str(_need_bytes(_base(inst)) // 1024),
+                                               "BACKGROUND_NOW": "1" if polite and _config().get("BACKGROUND") == "1" else "0"})
+
+
+async def start_copy(model):
+    """One more copy of a running model, next to the others."""
+    async with life_lock:
+        have = {int(i.partition("@")[2] or 1) for i in _copies(model)}
+        n = next(i for i in range(2, 100) if i not in have)
+        if len(have) >= _max_copies(model) or not have or _free_group(model) is None or not _fits_beside(model):
+            return
+        inst = f"{model}@{n}"
+        life["copy"] = inst
+        try:
+            rc, out = await _launch(inst)
+        finally:
+            life["copy"] = None
+        if rc != 0:
+            life["last_error"] = f"start of {inst} failed: {out.strip()[-300:]}"
+            return
+        inst_used[inst] = time.time()
+        await _refresh_one(inst)
+    sched._grant()
+
+
 async def _stop(name, reason):
     await _run("stop.sh", name)
     backends.pop(name, None)
-    keep_until.pop(name, None)
+    if not _copies(_base(name)):
+        keep_until.pop(_base(name), None)
+    inst_used.pop(name, None)
     life.update(unloads=life["unloads"] + 1, last_unload_reason=f"{name}: {reason}")
 
 
@@ -326,6 +416,8 @@ async def ensure_loaded(model=None, rid=None):
         return want
     if want not in _models():
         raise StartFailed(f"model {want!r} is not on disk (scripts/fetch.sh {want})")
+    while R.pauser.paused and not _pid(want):      # loading would take the processor from those who go first
+        await asyncio.sleep(1.0)
     deadline = time.time() + _cfg_float("SWITCH_WAIT_S", 120)
     async with life_lock:
         while True:
@@ -346,7 +438,7 @@ async def ensure_loaded(model=None, rid=None):
         life.update(starting=want, started=time.time())
         t0 = time.time()
         try:
-            rc, out = await _run("backend.sh", want)
+            rc, out = await _launch(want)
         finally:
             life["starting"] = None
         if rc != 0:
@@ -365,10 +457,10 @@ async def unload(reason, force=False, model=None):
     if force and life_lock.locked() and life["starting"] and model in (None, life["starting"]):
         await _run("stop.sh", life["starting"])   # a stuck load holds the lock: kill it, then take the lock
     async with life_lock:
-        names = [n for n in ([model] if model else list(_loaded())) if _pid(n)]
+        names = [n for n in (sorted(_copies(model), reverse=True) if model else list(_loaded())) if _pid(n)]
         if not names:
             return False, "no model is loaded" if model is None else f"{model} is not loaded"
-        busy = [n for n in names if _active(model=n)]
+        busy = [n for n in {_base(x) for x in names} if _active(model=n)]
         if busy and not force:
             return False, f"{sum(len(_active(model=n)) for n in busy)} request(s) in flight on {busy}"
         for n in names:
@@ -389,7 +481,7 @@ async def idle_watcher():
     while True:
         await asyncio.sleep(2.0)
         try:
-            for name in _loaded():
+            for name in {_base(i) for i in _loaded()}:
                 if _unload_in(name) == 0.0 and not life_lock.locked():
                     await unload(f"idle for {_idle_min():g} min", model=name)
         except Exception as e:   # never let the watcher die
@@ -415,12 +507,13 @@ def _ka_view(name, now):
 
 
 def _model_state(name, now):
-    pid = _pid(name)
+    """One model with all its copies."""
+    pid, cs = _pid(name), _copies(name)
     b = backends.get(name, {})
     u = _unload_in(name, now)
     st = "starting" if life["starting"] == name or (pid and not b.get("up")) else "ready" if pid else "off"
-    return {"model": name, "state": st, "port": b.get("port"), "slots": b.get("slots_total"),
-            "inflight": len(_wanted(name)), "rss_gb": round(_rss(pid) / 2**30, 2) if pid else 0.0,
+    return {"model": name, "state": st, "port": b.get("port"), "slots": sum(_slots(i) for i in cs) or b.get("slots_total"), "copies": len(cs), "max_copies": _max_copies(name),
+            "inflight": len(_wanted(name)), "rss_gb": round(sum(_rss(_pid(i)) for i in cs if _pid(i)) / 2**30, 2) if pid else 0.0,
             "idle_s": round(now - last_used.get(name, now), 1) if pid and not _wanted(name) else 0.0,
             "unload_in_s": None if u is None else round(u, 1), "keep_alive": _ka_view(name, now)}
 
@@ -448,10 +541,10 @@ def _state():
     now = time.time()
     cfg = _config()
     prim = life["starting"] or _primary()
-    per = [_model_state(n, now) for n in sorted(set(_loaded()) | ({life["starting"]} - {None}))]
+    per = [_model_state(n, now) for n in sorted({_base(i) for i in _loaded()} | ({life["starting"]} - {None}))]
     p = next((s for s in per if s["model"] == prim), None) or _model_state(cfg.get("MODEL"), now)
     return {
-        "loading": _load_progress(life["starting"]) if life["starting"] else None,
+        "paused": R.view(), "loading": _load_progress(life["starting"]) if life["starting"] else None,
         "state": p["state"], "model": prim, "default_model": cfg.get("MODEL"),
         "idle_unload_min": _idle_min(), "inflight": len(inflight),
         "idle_s": p["idle_s"], "unload_in_s": p["unload_in_s"], "keep_alive": p["keep_alive"],
@@ -462,7 +555,7 @@ def _state():
     }
 
 
-sched = S.Scheduler(_slots, _device, lambda: int(_cfg_float("MAX_QUEUE", 100)))
+sched = S.Scheduler(_instances, lambda: int(_cfg_float("MAX_QUEUE", 100)), held=lambda w, running: B.allow(w, running))
 
 
 # ---------- request accounting ----------
@@ -472,6 +565,9 @@ def _begin(path, stream=False, keep=None, account=None, priority=1, text=None):
     counter += 1
     inflight[counter] = {"start": time.time(), "path": path, "stream": stream, "active": False, "keep_alive": keep,
                          "account": account, "priority": 2 if path == "/v1/jobs" else priority}
+    if text:                                  # the start of a conversation identifies it, to find its copy again
+        head = json.dumps(text[:2], ensure_ascii=False) if isinstance(text, list) else text[:800] if isinstance(text, str) else repr(text)[:800]
+        inflight[counter]["sticky"] = hash((account, head))
     if text is not None and A.settings()["log_content"]:
         inflight[counter].update(request=text if isinstance(text, str) else json.dumps(text, ensure_ascii=False), response="")
     return counter
@@ -504,6 +600,8 @@ def _finish(rid, status, timings=None, usage=None, ttft=None, error=None):
     now = time.time()
     model = info.get("model")
     if model:
+        if info.get("inst"):
+            inst_used[info["inst"]] = now
         last_used[model] = now              # idle time counts from the end of the last request
         ka = info.get("keep_alive")
         if ka is not None:
@@ -610,7 +708,7 @@ def _pick(acc, name):
         return name, None
     if name in _models():
         return None, _err(403, f"model {name!r} is not available to this account; available: {', '.join(allowed) or 'none'}", "model_not_allowed")
-    loaded, real = _loaded(), [m for m in allowed if m != FAKE]
+    loaded, real = {_base(i) for i in _loaded()}, [m for m in allowed if m != FAKE]
     if not real:
         return None, _err(403, "no model is available to this account (ask the admin)", "model_not_allowed")
     return next((m for m in real if m in loaded), real[0]), None
@@ -644,7 +742,8 @@ async def _acquire(rid, want):
     inflight[rid]["model"] = model
     try:
         wait = inflight[rid]["wait"] = asyncio.ensure_future(sched.acquire(model, inflight[rid].get("account"),
-                                                                        inflight[rid].get("priority", 1) + _tier_order(inflight[rid].get("account"))))
+                                                                        inflight[rid].get("priority", 1) + _tier_order(inflight[rid].get("account")),
+                                                                        inflight[rid].get("sticky")))
         try:
             await asyncio.wait({wait})
         except BaseException:                  # the client went away: leave the queue, or give the slot back
@@ -663,7 +762,8 @@ async def _acquire(rid, want):
     except BaseException:
         _finish(rid, 499, error="client disconnected while waiting in the queue")
         raise
-    inflight[rid].update(active=True, ticket=ticket, load_wait_s=round(time.time() - inflight[rid]["start"], 2))
+    B.used(inflight[rid].get("account"), model)
+    inflight[rid].update(active=True, ticket=ticket, inst=sched.inst(ticket), load_wait_s=round(time.time() - inflight[rid]["start"], 2))
     if inflight[rid].get("cancelled"):
         _finish(rid, 499, error="cancelled before start")
         return None, _err(499, "cancelled", "cancelled")
@@ -826,7 +926,7 @@ async def _agent(acc, path, body, names, want, keep, client_id=None, priority=1,
             ans = Chk.Answer(checks) if any(c.get("output", True) for c in checks) else None
             status, error, resp = 200, None, None
             try:
-                resp = await client.send(client.build_request("POST", _url(model) + "/v1/chat/completions", json=body,
+                resp = await client.send(client.build_request("POST", _rurl(rid) + "/v1/chat/completions", json=body,
                                                               headers={"Authorization": f"Bearer {BKEY}"}), stream=True)
                 inflight[rid]["resp"] = resp
                 if resp.status_code != 200:
@@ -1114,7 +1214,7 @@ async def proxy(request):
     except Exception:
         pass
     try:
-        req = client.build_request("POST", _url(model) + path, content=body, headers=headers)
+        req = client.build_request("POST", _rurl(rid) + path, content=body, headers=headers)
         resp = await client.send(req, stream=True)
         if rid in inflight:
             inflight[rid]["resp"] = resp
@@ -1325,7 +1425,7 @@ async def _task_run_one(name, t, inp, acc):
         return {"ok": False, "error": json.loads(err.body)["error"]["message"], "status": err.status_code}
     t0 = time.time()
     try:
-        r = await client.post(_url(model) + "/v1/chat/completions", json=_task_body(t, inp, model),
+        r = await client.post(_rurl(rid) + "/v1/chat/completions", json=_task_body(t, inp, model),
                               headers={"Authorization": f"Bearer {BKEY}"})
     except (httpx.HTTPError, TypeError) as e:
         _finish(rid, 503, error=repr(e))
@@ -1616,7 +1716,7 @@ async def _chat_complete(acc, path, chat, messages, opts, client_id=None, contin
         _think_off(model, body)
     t0 = time.time()
     try:
-        req = client.build_request("POST", _url(model) + "/v1/chat/completions", json=body,
+        req = client.build_request("POST", _rurl(rid) + "/v1/chat/completions", json=body,
                                    headers={"Authorization": f"Bearer {BKEY}"})
         resp = await client.send(req, stream=True)
         inflight[rid]["resp"] = resp                # lets /admin/cancel stop it
@@ -1825,7 +1925,7 @@ async def healthz(request):
                          "loaded": [m["model"] for m in s["loaded"]]})
 
 
-PAGES = {"", "login", "chat", "projects", "models", "usage", "status", "settings", "console"}
+PAGES = {"", "login", "chat", "projects", "models", "usage", "status", "settings", "console", "bookings"}
 
 
 async def page(request):
@@ -1848,7 +1948,7 @@ async def lifespan(app):
     client = httpx.AsyncClient(timeout=httpx.Timeout(connect=5, read=None, write=30, pool=None),
                                limits=httpx.Limits(max_connections=64), mounts={"all://fake": fake.Transport()})
     now = time.time()
-    for name in _loaded():            # servers that outlived a gateway restart: idle clock starts now
+    for name in {_base(i) for i in _loaded()}:   # servers that outlived a gateway restart: idle clock starts now
         last_used.setdefault(name, now)
     for f in TASKS.glob("*.json") if TASKS.exists() else []:     # tasks from before accounts belong to admin
         (TASKS / "admin").mkdir(exist_ok=True)
@@ -1856,6 +1956,7 @@ async def lifespan(app):
     A.db()
     A.registration_token()
     W.init()
+    B.init()
     A.jobs_recover()
     A.import_old_log(ROOT / "logs" / "requests.jsonl")
     for r in reversed(A.log_list(limit=200)):     # the dashboard's history survives a restart
@@ -1863,8 +1964,9 @@ async def lifespan(app):
     P.wake = asyncio.Event()
     await _refresh_backend()
     tasks = [asyncio.create_task(sampler()), asyncio.create_task(backend_poller()), asyncio.create_task(idle_watcher()),
-             asyncio.create_task(P.worker())]
+             asyncio.create_task(P.worker()), asyncio.create_task(R.loop())]
     yield
+    R.shutdown()
     for t in tasks:
         t.cancel()
     await client.aclose()
@@ -1877,6 +1979,8 @@ import context as Ctx
 import compact as Cmp
 import workspaces as W
 import hub as H
+import resources as R
+import bookings as B
 import fake
 
 app = Starlette(
@@ -1887,7 +1991,7 @@ app = Starlette(
         Route("/admin/unload", admin_unload, methods=["POST"]), Route("/admin/keepalive", admin_keepalive, methods=["POST"]),
         Route("/admin/cancel", cancel, methods=["POST"]),
         Route("/v1/cancel", cancel, methods=["POST"]),
-        Route("/v1/tools", tools_list), Route("/v1/tools/{name}", tool_call, methods=["POST"]), *P.routes, *Adm.routes, *Auth.routes, *Ctx.routes, *Cmp.routes, *W.routes,
+        Route("/v1/tools", tools_list), Route("/v1/tools/{name}", tool_call, methods=["POST"]), *P.routes, *Adm.routes, *Auth.routes, *Ctx.routes, *Cmp.routes, *W.routes, *B.routes,
         Route("/v1/chats", chats, methods=["GET", "POST"]),
         Route("/v1/chats/{cid}", chat_item, methods=["GET", "PATCH", "DELETE"]),
         Route("/v1/chats/{cid}/{action}", abortable(chat_action), methods=["POST"]),

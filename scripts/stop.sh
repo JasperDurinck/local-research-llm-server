@@ -8,12 +8,12 @@ set -uo pipefail
 stop_one() {
   local n=$1 pid; pid=$(pid_of "$n")
   if [ -n "$pid" ]; then
-    kill "$pid"
+    kill -CONT "$pid" 2>/dev/null; kill "$pid"      # a paused model must run to be able to stop
     for i in $(seq 1 30); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
     kill -0 "$pid" 2>/dev/null && kill -9 "$pid"
     echo "llama-server $n stopped"
   fi
-  rm -f "$RUNM/$n.pid" "$RUNM/$n.port" "$RUNM/$n.slots"
+  rm -f "$RUNM/$n.pid" "$RUNM/$n.port" "$RUNM/$n.slots" "$RUNM/$n.group"
 }
 case "${1:-}" in
   ""|all) n=0

@@ -27,7 +27,7 @@ const LLM={me:null,
   let r;try{r=await fetch('/v1/me',{headers:LLM.headers()})}catch(e){document.body.textContent='The server is not reachable.';throw e}
   if(!r.ok){location.href='/login?next='+encodeURIComponent(location.pathname+location.hash);return new Promise(()=>{})}
   const me=LLM.me=await r.json(),admin=me.role==='admin';
-  const nav=[['/','Home'],['/chat','Chat'],['/projects','Projects'],['/models','Models'],['/usage','Usage'],...(admin?[['/status','Status']]:[]),['/settings','Settings']];
+  const nav=[['/','Home'],['/chat','Chat'],['/projects','Projects'],...(me.bookings&&me.bookings!=='no'?[['/bookings','Bookings']]:[]),['/models','Models'],['/usage','Usage'],...(admin?[['/status','Status']]:[]),['/settings','Settings']];
   const menu=h('div',{class:'menu',hidden:true,id:'whomenu'},h('a',{href:'/settings#account'},'Account and API keys'),h('a',{href:'/v1/help',target:'_blank'},'API guide'),admin&&h('button',{onclick:()=>LLM.view(true)},'View as a normal user'),h('button',{onclick:LLM.signOut},'Sign out'));
   const side=h('aside',{id:'side'},h('a',{class:'brand',href:'/'},'local-cpu-llm'),nav.map(([u,t])=>h('a',{class:'nav'+(u===active?' on':''),href:u},t)),h('div',{id:'extra'}),
    h('div',{id:'who'},menu,h('button',{class:'plain',onclick:e=>{e.stopPropagation();menu.hidden=!menu.hidden;menu.style.bottom='44px'}},me.name+(admin?' · admin':''))));
@@ -37,6 +37,7 @@ const LLM={me:null,
 // what the server says about a model that is being loaded: {model, percent, elapsed_s, left_s}
 function loadText(l){return 'Loading '+l.model+': '+l.percent+'%'+(l.percent>=99?', almost ready':l.left_s!=null?', about '+dur(Math.max(1,l.left_s))+' left':'')}
 function loadBar(l){return h('div',{class:'loading'},h('div',{class:'smalltext muted'},loadText(l)),h('div',{class:'bar',role:'progressbar','aria-valuenow':String(l.percent),'aria-valuemin':'0','aria-valuemax':'100','aria-label':'Loading '+l.model},h('i',{style:`width:${l.percent}%`})))}
+const pausedText=p=>'Paused: '+p.why+'. It goes on by itself.';
 function field(label,help,control){return h('div',{class:'field'},h('div',null,h('div',null,label),help&&h('div',{class:'help'},help)),h('div',null,control))}
 function showSecret(title,secret,note){const d=h('dialog',null,h('h2',null,title),h('p',{class:'muted'},note||'Copy it now. It is shown only once.'),h('pre',null,secret),h('div',{class:'row'},h('button',{class:'primary',onclick:()=>{navigator.clipboard&&navigator.clipboard.writeText(secret).then(()=>toast('Copied'))}},'Copy'),h('button',{onclick:()=>{d.close();d.remove()}},'Close')));document.body.append(d);d.showModal()}
 function ask(title,text,yes){return new Promise(res=>{const d=h('dialog',null,h('h2',null,title),h('p',{class:'muted'},text),h('div',{class:'row'},h('button',{class:'primary',onclick:()=>end(true)},yes),h('button',{onclick:()=>end(false)},'Cancel')));const end=v=>{d.close();d.remove();res(v)};d.oncancel=()=>end(false);document.body.append(d);d.showModal()})}

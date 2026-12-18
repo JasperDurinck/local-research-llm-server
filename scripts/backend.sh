@@ -6,7 +6,8 @@
 set -euo pipefail
 . "$(dirname "$0")/common.sh"
 MEM_CAP_GB=${MEM_CAP_GB:-20}
-name="${1:-$MODEL}"
+inst="${1:-$MODEL}"; name="${inst%%@*}"     # inst: name of the copy, MODEL or MODEL@2, MODEL@3, ...
+CORES="${LLM_CORES:-$CORES}"               # the gateway gives each copy its own cores
 file=$(toml "$name" file); gguf="$ROOT/models/$file"
 [ -f "$gguf" ] || { echo "missing $gguf: run scripts/fetch.sh $name"; exit 1; }
 [ -s "$BKEYFILE" ] || { echo "missing $BKEYFILE: start the gateway first"; exit 1; }
@@ -18,13 +19,13 @@ v=$(toml "$name" device); [ -n "$v" ] && DEVICE=$v
 v=$(toml "$name" chat_template); [ -n "$v" ] && MODEL_ARGS="$MODEL_ARGS --chat-template-file $ROOT/$v"
 mkdir -p "$ROOT/logs" "$RUNM"
 
-"$ROOT/scripts/stop.sh" "$name" >/dev/null 2>&1 || true
+"$ROOT/scripts/stop.sh" "$inst" >/dev/null 2>&1 || true
 port=$(python3 "$ROOT/gateway/config.py" port)
 
 # RAM check: file size + 2 GB margin (KV cache, buffers) must be available now (other projects use RAM too),
 # and together with the models already loaded it must fit under MEM_CAP_GB (config.env; memguard.sh enforces
 # the total live). The gateway unloads idle models first when they are in the way.
-need_kb=$(( $(stat -c %s "$gguf") / 1024 + 2*1024*1024 ))
+need_kb=${LLM_NEED_KB:-$(( $(stat -c %s "$gguf") / 1024 + 2*1024*1024 ))}   # the gateway passes the measured need
 avail_kb=$(awk '/MemAvailable/ {print $2}' /proc/meminfo)
 used_kb=0
 for f in "$RUNM"/*.pid; do [ -f "$f" ] || continue; p=$(pid_of "$(basename "$f" .pid)"); [ -n "$p" ] || continue
@@ -46,9 +47,10 @@ case "$DEVICE" in
   *)   server="$BIN/llama-server"; DEV_ARGS="";;
 esac
 
-log="$ROOT/logs/$name.log"
+log="$ROOT/logs/$inst.log"
+prio=(); [ "${BACKGROUND_NOW:-0}" = 1 ] && prio=(chrt -i 0)
 # shellcheck disable=SC2086
-setsid nohup nice -n "${NICE:-0}" taskset -c "$CORES" "$server" \
+setsid nohup "${prio[@]}" nice -n "${NICE:-0}" taskset -c "$CORES" "$server" \
   -m "$gguf" --alias "$name" \
   --host 127.0.0.1 --port "$port" --api-key-file "$BKEYFILE" \
   -t "$THREADS" -tb "$THREADS" \
@@ -56,7 +58,7 @@ setsid nohup nice -n "${NICE:-0}" taskset -c "$CORES" "$server" \
   --jinja --metrics --no-webui \
   --cache-ram "${CACHE_RAM_MB:-1024}" $DEV_ARGS $EXTRA_ARGS $MODEL_ARGS > "$log" 2>&1 < /dev/null &
 pid=$!
-echo "$pid" > "$RUNM/$name.pid"; echo "$port" > "$RUNM/$name.port"; echo "$PARALLEL" > "$RUNM/$name.slots"
+echo "$pid" > "$RUNM/$inst.pid"; echo "$port" > "$RUNM/$inst.port"; echo "$PARALLEL" > "$RUNM/$inst.slots"; echo "${LLM_GROUP:-0}" > "$RUNM/$inst.group"
 setsid nohup "$ROOT/scripts/memguard.sh" "$MEM_CAP_GB" "$ROOT/logs/memguard.log" >/dev/null 2>&1 < /dev/null &
 
 LOAD_TIMEOUT_S=${LOAD_TIMEOUT_S:-360}
@@ -68,4 +70,4 @@ for i in $(seq 1 "$LOAD_TIMEOUT_S"); do
   sleep 1
 done
 echo "llama-server not healthy after $LOAD_TIMEOUT_S s; stopping it; see $log"
-"$ROOT/scripts/stop.sh" "$name" >/dev/null 2>&1; exit 1
+"$ROOT/scripts/stop.sh" "$inst" >/dev/null 2>&1; exit 1

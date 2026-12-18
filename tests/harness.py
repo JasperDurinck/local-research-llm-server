@@ -76,6 +76,7 @@ async def _ensure(model=None, rid=None):
     loads.append(model); return model or MODEL
 G.ensure_loaded = _ensure
 G._loaded = lambda: {MODEL: 1}
+G.backends[MODEL] = {"up": True, "processing": 0, "deferred": 0, "slots_total": 2}
 G._models = lambda: {k: v for k, v in G._all_models().items() if k in (MODEL, "qwen3.5-4b")} | {G.FAKE: {"file": "", "reasoning": "toggle"}}
 G._url = lambda name: "http://fake" if name == G.FAKE else "http://backend:1"
 _Client = httpx.AsyncClient
@@ -90,7 +91,7 @@ T.httpx = type("H", (), {"AsyncClient": ToolClient, "HTTPError": httpx.HTTPError
 
 @contextlib.asynccontextmanager
 async def server():
-    A.db(); A.registration_token(); G.W.init(); A.set_settings({"registration": "open"})
+    A.db(); A.registration_token(); G.W.init(); G.B.init(); A.set_settings({"registration": "open"})
     G.life_lock = asyncio.Lock()
     G.client = _Client(transport=httpx.MockTransport(backend), mounts={"all://fake": G.fake.Transport()})
     G.P.wake = asyncio.Event()

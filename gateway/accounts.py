@@ -24,6 +24,7 @@ NAME = re.compile(r"^[a-z0-9][a-z0-9_.-]{1,39}$")
 DEFAULT_SETTINGS = {"allowed_models": ["lfm2.5-8b-a1b"], "registration": "approve",        # new accounts: "closed", "approve" (an admin must allow each one) or "open"
                     "auto_approve_domains": [], # with "approve": let in at once who signs on (SSO) with a confirmed address of these domains
                     "tiers": {"member": {}}, "default_tier": "member", "agents": {"depth": 1, "calls": 4, "tokens": 20000}, "checks": [],
+                    "bookings": {"enabled": False, "auto_hours": 0, "max_hours": 24, "max_ahead_days": 60, "max_open": 5, "release_min": 15, "show_names": False},
                     "max_keep_alive_min": 60,
                     "tool_hosts": [],           # "host:port" that accounts' own HTTP tools may call
                     "max_requests": 4, "max_queued_jobs": 200, "tokens_per_day": 0,      # per non-admin account; 0 = no limit
@@ -168,6 +169,8 @@ def check_settings(j, models):
         if not isinstance(j["auto_approve_domains"], list) or not all(isinstance(d, str) and re.fullmatch(r"@?[A-Za-z0-9.-]+\.[A-Za-z]{2,}", d.strip()) for d in j["auto_approve_domains"]):
             raise ValueError("auto_approve_domains must be a list of domains such as example.org")
         j["auto_approve_domains"] = [d.strip().lower().lstrip("@") for d in j["auto_approve_domains"]]
+    if "bookings" in j:
+        j["bookings"] = {**settings()["bookings"], **check_booking_rules(j["bookings"])}
     if {"tiers", "default_tier", "agents", "checks"} & set(j):
         import policy, checks                     # they need this module
         tiers = policy.check_tiers(j.get("tiers", settings()["tiers"]), models)
@@ -186,6 +189,19 @@ def check_settings(j, models):
     if "sso" in j:
         j["sso"] = check_sso(j["sso"], settings()["sso"])
     return j
+
+
+BOOKING_RULES = {"enabled": bool, "auto_hours": (0, 720), "max_hours": (1, 720), "max_ahead_days": (1, 730), "max_open": (1, 1000), "release_min": (1, 1440), "show_names": bool}
+
+
+def check_booking_rules(b):
+    if not isinstance(b, dict) or set(b) - set(BOOKING_RULES):
+        raise ValueError(f"bookings takes {', '.join(BOOKING_RULES)}")
+    for k, v in b.items():
+        r = BOOKING_RULES[k]
+        if r is bool and not isinstance(v, bool) or r is not bool and (isinstance(v, bool) or not isinstance(v, int) or not r[0] <= v <= r[1]):
+            raise ValueError(f"bookings: {k} must be " + ("true or false" if r is bool else f"a whole number from {r[0]} to {r[1]}"))
+    return b
 
 
 def check_limits(lim):

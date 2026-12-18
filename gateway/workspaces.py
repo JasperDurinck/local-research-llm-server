@@ -130,6 +130,8 @@ def forget_account(name):
             delete_project(r["project"])
     db().execute("DELETE FROM members WHERE account=?", (name,))
     db().execute("DELETE FROM shared_chats WHERE account=?", (name,))
+    db().execute("DELETE FROM bookings WHERE account=?", (name,))
+    G.B.forget()
 
 
 def context(account, pid, file_ids):

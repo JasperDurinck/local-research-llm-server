@@ -20,11 +20,11 @@ passwords, keys or secrets in a call (write `"env:NAME"` and say that NAME goes 
 | `GET /stats?seconds=60` | load of the machine, running and recent requests, speeds |
 | `GET /admin/machine` | all machine settings with explanation, present value and whether it was changed |
 | `PUT /admin/machine {KEY: value}` | change some of them; `null` = back to the default |
-| `GET /admin/settings` / `PUT` | access: `allowed_models`, `registration` (`closed`, `approve`, `open`), `auto_approve_domains` (only for addresses confirmed by single sign-on), `tiers`, `default_tier`, `agents`, `checks`, `max_requests`, `tokens_per_day`, `max_queued_jobs`, `max_keep_alive_min`, `log_days`, `log_content`, `tool_hosts`, `guard`, `guard_admins`, `sso` |
+| `GET /admin/settings` / `PUT` | access: `allowed_models`, `registration` (`closed`, `approve`, `open`), `auto_approve_domains` (only for addresses confirmed by single sign-on), `tiers`, `default_tier`, `agents`, `checks`, `bookings`, `max_requests`, `tokens_per_day`, `max_queued_jobs`, `max_keep_alive_min`, `log_days`, `log_content`, `tool_hosts`, `guard`, `guard_admins`, `sso` |
 | `GET /admin/models` | catalogue: on disk, loaded, settings |
 | `POST /admin/models {"name", "repo", "file", "download": true}` | add a GGUF file from Hugging Face and download it |
 | `GET /admin/hub?q=text` or `?repo=owner/name` | search Hugging Face / list the files of a repository |
-| `PATCH /admin/models/{name} {"parallel", "ctx_per_slot", "max_tokens", "device", "notes", "chat"}` | settings of one model; `null` = default; applies at the next load |
+| `PATCH /admin/models/{name} {"parallel", "ctx_per_slot", "max_tokens", "copies", "device", "notes", "chat"}` | settings of one model; `null` = default; applies at the next load |
 | `POST` / `DELETE /admin/models/{name}/download` | start or resume / stop a download |
 | `DELETE /admin/models/{name}` | delete the model file |
 | `POST /admin/load {"model"}`, `POST /admin/unload {"model"?, "force": false}` | load / unload; `force: true` cuts off running requests |
@@ -35,6 +35,7 @@ passwords, keys or secrets in a call (write `"env:NAME"` and say that NAME goes 
 | `DELETE /admin/accounts/{name}` | delete the account with its chats, files and keys |
 | `GET /admin/usage?by=account&days=30`, `GET /admin/requests?limit=50&errors=1` | usage; request log without texts |
 | `GET /v1/queue`, `POST /v1/cancel {"client_id"}` | the queue; stop a request |
+| `GET /v1/bookings`, `PATCH /v1/bookings/{id} {"status": "approved", "note"?}` | bookings; approve or decline (`"declined"`). Rules: `PUT /admin/settings {"bookings": {"enabled": true, "auto_hours": 2, "max_hours": 24}}` |
 | `GET /admin/configs` / `POST {"name", "note"?}` | saved configurations / save the present setup |
 | `GET /admin/configs/{name}` | one as TOML |
 | `POST /admin/configs/{name}/restore {"dry_run": true}` | what would change; `false` restores it |
@@ -43,7 +44,7 @@ passwords, keys or secrets in a call (write `"env:NAME"` and say that NAME goes 
 `guard` example: `{"input": {"email": "redact", "iban": "block"}, "output": {"secret": "redact"}, "words_input": [], "words_output": [], "max_input_chars": 0}`.
 `tiers` example: `{"new": {"tokens_per_day": 20000, "priority": "last", "own_tools": false, "agents": {"depth": 0}}, "member": {}, "trusted": {"priority": "first", "tokens_per_day": 0}}`.
 Fields of a tier: `models`, `max_requests`, `tokens_per_day`, `max_queued_jobs`, `max_keep_alive_min`, `priority` (`first`, `normal`, `last`), `tools` (sets or tools), `own_tools`, `agents`
-(`depth`, `calls`, `tokens`). What is left out follows the general settings. An account's `limits` win over its tier; a limit people set for themselves can only be stricter.
+(`depth`, `calls`, `tokens`), `bookings` (`no`, `ask`, `auto`). What is left out follows the general settings. An account's `limits` win over its tier; a limit people set for themselves can only be stricter.
 
 `checks` connects your own classifier: `[{"name": "safety", "url": "http://127.0.0.1:9100/check", "input": true, "output": true, "every": 200, "on_error": "block", "timeout": 5}]`.
 It gets `{"text", "new", "where", "done"}` and answers `{"action": "allow"}`, `{"action": "stop", "reason"}` or `{"action": "replace", "text"}`. Answers are shown only after each check, so

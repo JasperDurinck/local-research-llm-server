@@ -277,6 +277,8 @@ def in_hours(spec, hour):
 def may_run():
     """The admin's conditions for background work: hours, and how busy the rest of the machine is."""
     cfg = G._config()
+    if G.R.pauser.paused:
+        return False
     if not in_hours(cfg.get("JOB_HOURS", ""), time.localtime().tm_hour):
         return False
     cap, last = float(cfg.get("JOB_MAX_CPU", 100)), list(G.samples)[-15:]
