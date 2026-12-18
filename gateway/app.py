@@ -1570,10 +1570,22 @@ async def _json(request):
         return None
 
 
+def _sees_load(acc):
+    return _admin(acc) or A.settings()["show_load"]
+
+
+def _state_for(acc):
+    s = _state()
+    if not _sees_load(acc):                       # the admin keeps from others how busy it is
+        s.update(dict.fromkeys(("turn", "inflight", "rss_backend_gb", "rss_gateway_gb", "mem_cap_gb")))
+        s["loaded"] = [{**m, "inflight": None, "rss_gb": None} for m in s["loaded"]]
+    return s
+
+
 async def admin_state(request):
     if not _authorized(request):
         return _err(401, "invalid or missing API key", "auth")
-    return JSONResponse(_state())
+    return JSONResponse(_state_for(request.state.acc))
 
 
 async def admin_models(request):
@@ -1617,7 +1629,7 @@ async def admin_load(request):
     except StartFailed as e:
         return _err(503, str(e), "model_start_failed")
     last_used[name] = time.time()
-    return JSONResponse(_state())
+    return JSONResponse(_state_for(request.state.acc))
 
 
 async def admin_unload(request):
@@ -1989,6 +2001,7 @@ async def lifespan(app):
     A.db()
     A.registration_token()
     W.init()
+    Web.init()
     B.init()
     A.jobs_recover()
     A.import_old_log(ROOT / "logs" / "requests.jsonl")
@@ -2012,6 +2025,7 @@ import auth as Auth
 import context as Ctx
 import compact as Cmp
 import workspaces as W
+import webchats as Web                   # conversations of the page: shared, archived
 import hub as H
 import resources as R
 import bookings as B
@@ -2029,7 +2043,7 @@ app = Starlette(
         Route("/v1/chats", chats, methods=["GET", "POST"]),
         Route("/v1/chats/{cid}", chat_item, methods=["GET", "PATCH", "DELETE"]),
         Route("/v1/chats/{cid}/{action}", abortable(chat_action), methods=["POST"]),
-        *Live.routes, Route("/v1/models", list_models),
+        *Live.routes, *Web.routes, Route("/v1/models", list_models),
         Route("/v1/tasks", tasks_list),
         Route("/v1/tasks/{name}", task_item, methods=["GET", "PUT", "DELETE"]),
         Route("/v1/tasks/{name}/run", abortable(task_run), methods=["POST"]),

@@ -20,7 +20,7 @@ passwords, keys or secrets in a call (write `"env:NAME"` and say that NAME goes 
 | `GET /stats?seconds=60` | load of the machine, running and recent requests, speeds |
 | `GET /admin/machine` | all machine settings with explanation, present value and whether it was changed |
 | `PUT /admin/machine {KEY: value}` | change some of them; `null` = back to the default |
-| `GET /admin/settings` / `PUT` | `site_name`, `site_text` (what the page calls itself; empty = the default); access: `allowed_models`, `registration` (`closed`, `approve`, `open`), `auto_approve_domains` (only for addresses confirmed by single sign-on), `tiers`, `default_tier`, `agents`, `checks`, `bookings`, `max_requests`, `tokens_per_day`, `max_queued_jobs`, `max_keep_alive_min`, `log_days`, `log_content`, `tool_hosts`, `guard`, `guard_admins`, `sso` |
+| `GET /admin/settings` / `PUT` | `site_name`, `site_text` (what the page calls itself; empty = the default); access: `allowed_models`, `registration` (`closed`, `approve`, `open`), `auto_approve_domains` (only for addresses confirmed by single sign-on), `tiers`, `default_tier`, `agents`, `checks`, `bookings`, `max_requests`, `tokens_per_day`, `max_queued_jobs`, `max_keep_alive_min`, `log_days`, `log_content`, `show_load` (may others see how busy the machine is), `tool_hosts`, `guard`, `guard_admins`, `sso` |
 | `GET /admin/models` | catalogue: on disk, loaded, settings |
 | `POST /admin/models {"name", "repo", "file", "download": true}` | add a GGUF file from Hugging Face and download it |
 | `GET /admin/hub?q=text` or `?repo=owner/name` | search Hugging Face / list the files of a repository |
@@ -33,7 +33,8 @@ passwords, keys or secrets in a call (write `"env:NAME"` and say that NAME goes 
 | `PATCH /admin/accounts/{name} {"pending": false, "tier", "role", "disabled", "note", "limits": {...}}` | approve or change one; `limits` takes the fields of a tier |
 | `GET` / `POST /admin/invites {"tier", "uses", "days", "note"}`, `DELETE /admin/invites/{id}` | codes that let people register without approval |
 | `DELETE /admin/accounts/{name}` | delete the account with its chats, files and keys |
-| `GET /admin/usage?by=account&days=30`, `GET /admin/requests?limit=50&errors=1` | usage; request log without texts |
+| `GET /admin/storage` | disk space: free, used, and per model file with its last use |
+| `GET /admin/usage?by=account&days=30`, `GET /admin/requests?limit=50&errors=1&q=text` | usage; request log without texts |
 | `GET /v1/queue`, `POST /v1/cancel {"client_id"}` | the queue; stop a request |
 | `GET /v1/bookings`, `PATCH /v1/bookings/{id} {"status": "approved", "note"?}` | bookings; approve or decline (`"declined"`). Rules: `PUT /admin/settings {"bookings": {"enabled": true, "auto_hours": 2, "max_hours": 24}}` |
 | `GET /admin/configs` / `POST {"name", "note"?}` | saved configurations / save the present setup |

@@ -1,6 +1,8 @@
 """Admin endpoints: accounts, access settings, machine settings, models, request log, usage, manifest. And the parts every
 account may see about itself: /v1/me, /v1/usage, /v1/requests, /v1/queue."""
-import asyncio, re, shutil, time, tomllib
+import asyncio, contextlib, os, re, shutil, time, tomllib
+
+from pathlib import Path
 
 from starlette.responses import JSONResponse, PlainTextResponse
 from starlette.routing import Route
@@ -41,7 +43,7 @@ async def me(request, acc, j):
     s, pol = A.settings(), G.Pol.of(acc)
     a = A.get(acc["name"]) or {}
     return {"name": acc["name"], "role": acc["role"], "email": a.get("email"), "models": G._allowed(acc), "built_in_admin": acc["name"] == "admin", "viewing_as_user": bool(acc.get("viewing")),
-            "has_password": A.has_password(acc["name"]), "prompts_are_logged": s["log_content"],
+            "has_password": A.has_password(acc["name"]), "prompts_are_logged": s["log_content"], "load": G._sees_load(acc),
             "tier": pol["tier"] if len(s["tiers"]) > 1 else None, "bookings": pol["bookings"] if s["bookings"]["enabled"] else None, "may": {"tools": pol["tools"], "own_tools": pol["own_tools"], "jobs": pol["max_queued_jobs"] > 0, "agents": pol["agents"], "priority": pol["priority"]},
             "limits": {"max_requests": pol["max_requests"] or None, "tokens_per_day": pol["tokens_per_day"] or None, "own_tokens_per_day": a.get("self_limit") or 0,
                        "tokens_today": A.tokens_today(acc["name"]), "max_keep_alive_min": pol["max_keep_alive_min"]}}
@@ -75,7 +77,7 @@ async def my_usage(request, acc, j):
 
 def _log(request, account):
     q = request.query_params
-    return {"requests": A.log_list(account, int(q.get("limit", 100)), int(q["before"]) if q.get("before") else None, q.get("errors") == "1", q.get("model"))}
+    return {"requests": A.log_list(account, int(q.get("limit", 100)), int(q["before"]) if q.get("before") else None, q.get("errors") == "1", q.get("model"), q.get("q"))}
 
 
 @handler(admin=False)
@@ -105,10 +107,61 @@ async def queue(request, acc, j):
     for w in v["queue"]:
         w["about_s"] = wait_estimate(w)
     v["booked"], v["paused"] = G.B.message(acc, None) if v["waiting"] else None, G.R.view()
+    if not G._sees_load(acc):
+        v.update(dict.fromkeys(("model", "running", "waiting", "by_model")))
     return {**v, "queue": v["queue"] if G._admin(acc) else [w for w in v["queue"] if w["account"] == acc["name"]]}
 
 
+@handler(admin=False)
+async def load(request, acc, j):
+    """How busy the machine is, in numbers: never who or what. The admin can switch it off for accounts that are not admins."""
+    if not G._sees_load(acc):
+        return G._err(403, "the admin does not show how busy the machine is", "forbidden")
+    v, cores, sm = G.sched.view(), G._cores(G._config().get("CORES", "4-7")), list(G.samples)[-120:]
+    cpu = [round(sum(x) / len(x)) if (x := [s["cpu"][c] for c in cores if c < len(s["cpu"])]) else 0 for s in sm]
+    now, st, last = cpu[-5:], G._state(), sm[-1] if sm else None
+    use = round(sum(now) / len(now)) if now else None
+    others = len(now) == 5 and use >= 60 and not v["running"] and not any(s["inflight"] for s in sm[-5:])
+    full = v["waiting"] or v["running"] and v["running"] >= sum(i["slots"] for i in G._instances(v["model"]))
+    return {"state": "paused" if st["paused"] else "loading" if st["loading"] else "waiting" if v["waiting"] else "busy" if v["running"] else "other_programs" if others else "free",
+            "running": v["running"], "waiting": v["waiting"], "about_s": wait_estimate({"model": v["model"], "position": v["waiting"] + 1}) if full and v["model"] else None,
+            "cpu_percent": use, "cores": len(cores), "cpu_history": cpu, "loaded": [m["model"] for m in st["loaded"]],
+            "memory_used_gb": round((last["mem_total"] - last["mem_avail"]) / 2**30, 1) if last else None, "memory_total_gb": round(last["mem_total"] / 2**30, 1) if last else None}
+
+
 # ---------- admin ----------
+_disk = {"t": 0, "v": None}
+
+
+def _storage():
+    """Sizes in bytes of everything under this folder, and the disk it is on."""
+    size, root = {"models": 0, "data": 0, "backups": 0, "logs": 0, "program": 0}, C.ROOT
+    for d, dirs, files in os.walk(root):
+        rel = Path(d).relative_to(root).parts
+        kind = "backups" if rel[:2] == ("data", "backups") else rel[0] if rel and rel[0] in ("models", "data", "logs") else "program"
+        for f in files:
+            with contextlib.suppress(OSError):
+                st = os.lstat(os.path.join(d, f))
+                size[kind] += st.st_blocks * 512 if kind == "models" else st.st_size       # downloads may be sparse
+    u = shutil.disk_usage(root)
+    known = {Path(m["file"]).name: n for n, m in C.models().items() if m.get("file")}
+    here = [{"file": f.name, "model": known.get(f.name), "gb": round(f.stat().st_blocks * 512 / 1e9, 2)} for f in hub.MODELS.glob("*") if f.is_file()] if hub.MODELS.exists() else []
+    return size, u, here
+
+
+@handler
+async def storage(request, acc, j):
+    """Disk space: the disk, what this server uses of it, and each model file with the time of its last request."""
+    if _disk["v"] is None or time.time() - _disk["t"] > 20:
+        _disk["v"], _disk["t"] = await asyncio.to_thread(_storage), time.time()
+    size, u, here = _disk["v"]
+    last = {r["model"]: r["t"] for r in A.db().execute("SELECT model, MAX(t) AS t FROM requests WHERE status=200 GROUP BY model")}
+    return {"disk": {"total_gb": round(u.total / 1e9, 1), "free_gb": round(u.free / 1e9, 1), "used_gb": round((u.total - u.free) / 1e9, 1)},
+            "ours_gb": round(sum(size.values()) / 1e9, 2), "parts_gb": {k: round(v / 1e9, 3) for k, v in size.items()},
+            "models_limit_gb": float(C.config().get("MODELS_DISK_GB", 50)),
+            "models": sorted(({**m, "last_used": last.get(m["model"])} for m in here), key=lambda m: -m["gb"])}
+
+
 @handler
 async def accounts(request, acc, j):
     """GET: list. POST {"name", "role"?, "note"?, "email"?, "password"?}: create, returns an API key once."""
@@ -134,6 +187,7 @@ async def account(request, acc, j):
             raise ValueError("you cannot delete or disable your own account")
         await G.cancel_matching(lambda i: i.get("account") == name)
     if request.method == "DELETE":
+        G.Web.forget_account(name)
         G.W.forget_account(name)
         A.delete(name)
         shutil.rmtree(G.TASKS / name, ignore_errors=True)
@@ -326,12 +380,12 @@ routes = [
     Route("/admin/configs/{name}/restore", config, methods=["POST"]), Route("/admin/scripts", scripts),
     Route("/admin/scripts/{name}", scripts, methods=["PUT", "DELETE"]), Route("/admin/help", help_),
     Route("/admin/invites", invites, methods=["GET", "POST"]), Route("/admin/invites/{id}", invites, methods=["DELETE"]),
-    Route("/v1/me/limit", my_limit, methods=["PUT"]), Route("/v1/me", me), Route("/v1/me/rotate", me_rotate, methods=["POST"]), Route("/v1/usage", my_usage), Route("/v1/queue", queue),
+    Route("/v1/me/limit", my_limit, methods=["PUT"]), Route("/v1/me", me), Route("/v1/me/rotate", me_rotate, methods=["POST"]), Route("/v1/usage", my_usage), Route("/v1/queue", queue), Route("/v1/load", load),
     Route("/v1/requests", my_requests), Route("/v1/requests/{rid:int}", my_request),
     Route("/admin/accounts", accounts, methods=["GET", "POST"]), Route("/admin/accounts/{name}", account, methods=["PATCH", "DELETE"]),
     Route("/admin/accounts/{name}/rotate", account, methods=["POST"]), Route("/admin/settings", settings, methods=["GET", "PUT"]),
     Route("/admin/registration-token", registration_token), Route("/admin/machine", machine, methods=["GET", "PUT"]),
     Route("/admin/models", models, methods=["POST"]), Route("/admin/models/{name}", model, methods=["PATCH", "DELETE"]),
     Route("/admin/models/{name}/download", download, methods=["POST", "DELETE"]), Route("/admin/hub", hub_search),
-    Route("/admin/usage", usage), Route("/admin/requests", requests), Route("/admin/manifest", manifest, methods=["GET", "POST"]),
+    Route("/admin/usage", usage), Route("/admin/storage", storage), Route("/admin/requests", requests), Route("/admin/manifest", manifest, methods=["GET", "POST"]),
 ]

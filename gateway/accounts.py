@@ -29,6 +29,7 @@ DEFAULT_SETTINGS = {"site_name": "", "site_text": "",      # what the page calls
                     "max_keep_alive_min": 60,
                     "tool_hosts": [],           # "host:port" that accounts' own HTTP tools may call
                     "max_requests": 4, "max_queued_jobs": 200, "tokens_per_day": 0,      # per non-admin account; 0 = no limit
+                    "show_load": True,          # may accounts that are not admins see how busy the machine is? Numbers only, never names
                     "log_days": 90, "log_content": False,      # request log: keep this long; also store prompts and answers?
                     "guard": {}, "guard_admins": False,      # filters for every account (guard.py); also for admins?
                     "sso": {"enabled": False, "label": "", "issuer": "", "client_id": "", "client_secret": "", "public_url": "",
@@ -189,7 +190,7 @@ def check_settings(j, models):
         lost = {r["tier"] for r in db().execute("SELECT DISTINCT tier FROM accounts WHERE tier IS NOT NULL")} - set(tiers)
         if lost:
             raise ValueError(f"accounts still use the tier(s) {', '.join(sorted(lost))}")
-    for k in ("log_content", "guard_admins"):
+    for k in ("log_content", "guard_admins", "show_load"):
         if k in j and not isinstance(j[k], bool):
             raise ValueError(f"{k} must be true or false")
     if "sso" in j:
@@ -502,6 +503,11 @@ def items(account, kind):
     return {r["name"]: json.loads(r["data"]) for r in rows}
 
 
+def item_get(account, kind, name):
+    r = db().execute("SELECT data FROM items WHERE account=? AND kind=? AND name=?", (account, kind, name)).fetchone()
+    return json.loads(r["data"]) if r else None
+
+
 def item_put(account, kind, name, data):
     db().execute("INSERT INTO items(account, kind, name, data, updated) VALUES(?,?,?,?,?) ON CONFLICT(account, kind, name) "
                  "DO UPDATE SET data=excluded.data, updated=excluded.updated", (account, kind, name, json.dumps(data), time.time()))
@@ -592,14 +598,17 @@ def log_prune():
     db().execute("DELETE FROM requests WHERE t < ?", (time.time() - settings()["log_days"] * 86400,))
 
 
-def log_list(account=None, limit=100, before=None, errors=False, model=None):
-    """Newest first, without prompt or answer text."""
+def log_list(account=None, limit=100, before=None, errors=False, model=None, find=None):
+    """Newest first, without prompt or answer text. find: part of the account, model, call or error."""
     q, a = "SELECT id, " + ", ".join(k for k in LOG if k not in ("request", "response")) + ", request IS NOT NULL AS has_text FROM requests WHERE 1=1", []
     for cond, v in (("account=?", account), ("id<?", before), ("model=?", model)):
         if v is not None:
             q += " AND " + cond; a.append(v)
     if errors:
         q += " AND status<>200"
+    for w in (find or "").split()[:6]:
+        q += " AND instr(lower(coalesce(account,'') || ' ' || coalesce(model,'') || ' ' || coalesce(path,'') || ' ' || coalesce(error,'')), ?)"
+        a.append(w.lower())
     return [dict(r) for r in db().execute(q + " ORDER BY id DESC LIMIT ?", (*a, min(int(limit), 1000)))]
 
 

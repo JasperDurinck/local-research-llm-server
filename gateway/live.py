@@ -144,9 +144,14 @@ async def live(request):
             run.task.cancel()
             await asyncio.wait({run.task})
         return JSONResponse({"deleted": A.item_delete(key[0], "live", key[1]) or bool(run)})
+    if request.query_params.get("chat"):                 # an answer in a shared chat, started by someone else in it
+        by = G.Web.follows(acc["name"], request.query_params.get("owner") or acc["name"], request.query_params["chat"], key[1])
+        if by:
+            key = (by, key[1])
+            run = runs.get(key)
     if run:
         return StreamingResponse(run.follow(), media_type="text/event-stream", headers=HEAD)
-    kept = A.items(acc["name"], "live").get(key[1])
+    kept = A.item_get(key[0], "live", key[1])
     if not kept:
         return G._err(404, "no such answer: it was fetched already, or the server was restarted while it was written", "not_found")
     return Response("".join(map(sse, kept["events"])) + "data: [DONE]\n\n", media_type="text/event-stream", headers=HEAD)

@@ -119,27 +119,9 @@ async def history(request, acc, j):
         return {"messages": [{"id": A.add_message(cid, m["role"], m["content"]), **m} for m in ms]}
 
 
-# ---------- conversations of the web page: one JSON document each, per account ----------
-@Adm.handler(admin=False)
-async def webchats(request, acc, j):
-    return {"chats": sorted(A.items(acc["name"], "webchat").values(), key=lambda c: -(c.get("updated") or 0))}
-
-
-@Adm.handler(admin=False)
-async def webchat(request, acc, j):
-    wid = request.path_params["wid"]
-    if request.method == "DELETE":
-        return {"deleted": A.item_delete(acc["name"], "webchat", wid)}
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", wid) or len(json.dumps(j)) > 5_000_000 or not isinstance(j.get("messages"), list):
-        raise ValueError("not a conversation, or larger than 5 MB")
-    A.item_put(acc["name"], "webchat", wid, {**j, "id": wid})
-    return {"saved": wid}
-
-
 routes = [
     *[Route("/v1/" + t, helper, methods=["POST"]) for t in TOOLS],
     Route("/v1/context", context, methods=["POST"]), Route("/v1/chats/{cid}/context", chat_context),
     Route("/v1/chats/{cid}/messages/{mid:int}", message, methods=["PATCH", "DELETE"]),
     Route("/v1/chats/{cid}/messages", history, methods=["PUT"]),
-    Route("/v1/webchats", webchats), Route("/v1/webchats/{wid}", webchat, methods=["PUT", "DELETE"]),
 ]
