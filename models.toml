@@ -125,6 +125,20 @@ ctx_per_slot = 40960
 max_tokens = 32768      # chat page default for this model (it always thinks)
 think_off_ban = "<think>"   # with thinking off the gateway bans this token: the template switch alone does not stop it. Banning </think> too makes it think in plain text
 
+["ling-3.0-tiny"]
+repo = "inclusionAI/Ling-3.0-tiny-GGUF"
+file = "Ling-3.0-tiny-Q4_K_M.gguf"
+revision = "01b850e29ed5b44e2b810160ff980a9bb353296f"
+sha256 = "246d67d45f5b0c7447ca0ce0bdb8b46b8a47b593c5068635dc16422c051d7be9"
+size_gb = 4.82
+params = "7.9B MoE, ~1.3B active"
+licence = "mit"
+ctx = 8192
+notes = "MoE, thinking on/off"
+extra_args = "--load-mode none"   # as for LFM: no second copy of the weights in memory
+parallel = 2
+ctx_per_slot = 16384
+
 ["granite-4.1-8b"]
 repo = "ibm-granite/granite-4.1-8b-GGUF"
 file = "granite-4.1-8b-Q4_K_M.gguf"
