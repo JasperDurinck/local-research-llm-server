@@ -51,6 +51,14 @@
     {%- endif -%}
     {%- set messages = messages[1:] -%}
 {%- endif -%}
+{#- late_tools: names the gateway describes in a later user message, so that this part of the prompt stays the same -#}
+{%- if tools and late_tools is defined and late_tools -%}
+    {%- set _keep = namespace(tools=[]) -%}
+    {%- for tool in tools -%}
+        {%- if tool["function"]["name"] not in late_tools -%}{%- set _keep.tools = _keep.tools + [tool] -%}{%- endif -%}
+    {%- endfor -%}
+    {%- set tools = _keep.tools -%}
+{%- endif -%}
 {%- if tools -%}
     {%- set ns.system_prompt = ns.system_prompt + ("\n" if ns.system_prompt else "") + "List of tools: [" -%}
     {%- for tool in tools -%}

@@ -9,15 +9,27 @@ const fmt=n=>n==null?'–':n>=1e6?(n/1e6).toFixed(1)+' M':n>=1e4?Math.round(n/1e
 const dur=s=>s==null?'–':s<60?(s<10?s.toFixed(1):Math.round(s))+' s':s<3600?Math.floor(s/60)+' min '+Math.round(s%60)+' s':(s/3600).toFixed(1)+' h';
 const when=t=>t?new Date(t*1000).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'}):'never';
 function toast(t){const o=$('toast');o&&o.remove();const e=h('div',{id:'toast',role:'status'},t);document.body.append(e);setTimeout(()=>e.remove(),3500)}
-// the mascot, a bacteriophage (it only infects bacteria): idle blinks, busy walks, asleep has its eyes shut.
-// The delay keeps the movement in step when a page redraws it.
-function phage(size,mood='idle'){const N=(t,a,...k)=>{const e=document.createElementNS('http://www.w3.org/2000/svg',t);for(const x in a)e.setAttribute(x,a[x]);e.append(...k);return e};
- return N('svg',{class:'phage '+mood,viewBox:'0 0 32 32','aria-hidden':'true',style:`width:${size}px;height:${size}px;--t:-${Math.round(performance.now())}ms`},
-  N('path',{class:'leg l',d:'M15 25 9.5 22.5 6 29'}),N('path',{class:'leg r',d:'M17 25 22.5 22.5 26 29'}),
-  N('g',{class:'top'},N('path',{class:'leg',d:'M16 19v6'}),N('path',{class:'head',d:'M16 3 24 7.3V15.2L16 19.5 8 15.2V7.3Z'}),N('g',{class:'look'},N('g',{class:'eyes'},N('circle',{cx:12.8,cy:11.5,r:1.8}),N('circle',{cx:19.2,cy:11.5,r:1.8})))))}
+// the mascots: [name, colour of the tab icon, eyes [x1,x2,y], drawing]. Each part is [class, path]: line and thin are strokes,
+// body is filled, pale is a lighter fill; l and r are legs, tail wiggles. To add one: a line here and a colour --m-<id> in style.css.
+const MASCOTS={
+ phage:['Virus','#2f6f62',[12.8,19.2,11.5],[['line l','M15 25 9.5 22.5 6 29'],['line r','M17 25 22.5 22.5 26 29']],[['line','M16 19v6'],['body','M16 3 24 7.3V15.2L16 19.5 8 15.2V7.3Z']]],
+ bacterium:['Bacterium','#b8662b',[14.6,20.4,13.6],[],[['thin tail','M7.500 21.500C5 21.500 6 24.500 3.800 24.500S3 27 1 27'],['thin tail','M10 24.500C10 27 7.500 26 7.500 28.500S5.500 30 5 31'],['thin','M18.100 22.100L20.100 24.200M8.900 12.900L6.800 10.900M21.100 19.100L23.100 21.100M11.900 9.900L9.900 7.900M24.100 16.100L26.200 18.100M14.900 6.900L12.900 4.800M27 10.500H29.900M25.100 5.900L27.100 3.900M20.500 4V1.100'],['body','M7.900 13.900L15.900 5.900A6.500 6.500 0 0 1 25.100 15.100L17.100 23.100A6.500 6.500 0 0 1 7.900 13.900Z']]],
+ amoeba:['Amoeba','#7a5ba6',[12.8,19.2,15],[],[['body','M15 6C19 3.500 21 7.500 22.500 9.500C24.500 12 29.500 10.500 29 14.500C28.600 17.500 25 17.500 25 20C25 23 28 25 25 27C22 29 20 25 17 25C14 25 12.500 29 9 27.500C5.500 26 8.500 22.500 7 20C5.500 17.500 2 17.500 2.700 14C3.400 10.800 7.500 12.500 9.500 11C11.500 9.500 11.500 8 15 6Z'],['spot','M17.700 21a1.900 1.900 0 1 0 3.800 0a1.900 1.900 0 1 0-3.800 0Z']]],
+ drug:['Drug','#b8456b',[12.8,19.2,10],[['line l','M13 25v4'],['line r','M19 25v4']],[['body','M8.500 14.500V11A7.500 7.500 0 0 1 23.500 11V14.500Z'],['pale','M8.500 14.500H23.500V18A7.500 7.500 0 0 1 8.500 18Z']]]};
+const mascotId=()=>{const v=localStorage.getItem('llm_mascot');return Object.hasOwn(MASCOTS,v||'')?v:'phage'};
+// idle blinks, busy moves, asleep has its eyes shut. The delay --t keeps the movement in step when a page redraws it.
+function mascot(size,mood='idle',id){const N=(t,a,...k)=>{const e=document.createElementNS('http://www.w3.org/2000/svg',t);for(const x in a)e.setAttribute(x,a[x]);e.append(...k);return e},own=!id,[,,[x1,x2,y],under,top]=MASCOTS[id=id||mascotId()],P=l=>l.map(([c,d])=>N('path',{class:c,d}));
+ const e=N('svg',{class:`mascot ${id} ${mood}`,viewBox:'0 0 32 32','aria-hidden':'true',style:`width:${size}px;height:${size}px;--t:-${Math.round(performance.now())}ms`},...P(under),N('g',{class:'top'},...P(top),N('g',{class:'look'},N('g',{class:'eyes'},N('circle',{cx:x1,cy:y,r:1.8}),N('circle',{cx:x2,cy:y,r:1.8})))));
+ if(own)e.dataset.size=size;return e}
+function tabIcon(){const [,c,[x1,x2,y],under,top]=MASCOTS[mascotId()],l=document.querySelector('link[rel=icon]');if(!l)return;if(mascotId()==='phage'){l.href='/static/favicon.svg';return}
+ const at={line:'fill="none" stroke-width="2.8"',thin:'fill="none" stroke-width="2.4"',body:`fill="${c}" stroke-width="2"`,pale:'fill="#fff" stroke-width="2"',spot:'fill="#fff" opacity=".4" stroke="none"'};
+ l.href='data:image/svg+xml,'+encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><g stroke="${c}" stroke-linecap="round" stroke-linejoin="round">${[...under,...top].map(([k,d])=>`<path d="${d}" ${at[k.split(' ')[0]]}/>`).join('')}</g><circle cx="${x1}" cy="${y}" r="2" fill="#fff"/><circle cx="${x2}" cy="${y}" r="2" fill="#fff"/></svg>`)}
+function setMascot(id){localStorage.setItem('llm_mascot',id);document.querySelectorAll('.mascot[data-size]').forEach(e=>e.replaceWith(mascot(+e.dataset.size,['busy','asleep'].find(m=>e.classList.contains(m)))));tabIcon()}
+tabIcon();
 // lab words for what the server is doing; always shown next to the real status, never instead of it
 const LAB={load:['Thawing the sample','Warming up the incubator','Preparing the medium','Putting on gloves'],wait:['Waiting for the centrifuge','Queueing at the fume hood','Labelling tubes'],read:['Looking through the microscope','Reading the plate','Running the gel'],think:['Experimenting','Incubating','Testing a hypothesis','Checking the controls'],write:['Culturing','Pipetting','Growing colonies','Writing the lab notes']};
-const labWord=(kind,ms)=>LAB[kind][Math.floor(ms/5000)%LAB[kind].length]+'…';
+const OWN={phage:'Looking for a host',bacterium:'Dividing',amoeba:'Stretching out',drug:'Dissolving'}; // one of its own while thinking
+const labWord=(kind,ms)=>{const l=kind==='think'?[...LAB.think,OWN[mascotId()]]:LAB[kind];return l[Math.floor(ms/5000)%l.length]+'…'};
 const LLM={me:null,
  headers:()=>({'Content-Type':'application/json','X-LLM-Web':'1',...(sessionStorage.getItem('llm_view')==='user'?{'X-LLM-View':'user'}:{})}),
  view(on){on?sessionStorage.setItem('llm_view','user'):sessionStorage.removeItem('llm_view');location.href='/'},
@@ -38,7 +50,7 @@ const LLM={me:null,
   const me=LLM.me=await r.json(),admin=me.role==='admin';
   const nav=[['/','Home'],['/chat','Chat'],['/projects','Projects'],...(me.bookings&&me.bookings!=='no'?[['/bookings','Bookings']]:[]),['/models','Models'],['/usage','Usage'],...(admin?[['/status','Status']]:[]),['/settings','Settings']];
   const menu=h('div',{class:'menu',hidden:true,id:'whomenu'},h('a',{href:'/settings#account'},'Account and API keys'),h('a',{href:'/v1/help',target:'_blank'},'API guide'),admin&&h('button',{onclick:()=>LLM.view(true)},'View as a normal user'),h('button',{onclick:LLM.signOut},'Sign out'));
-  const side=h('aside',{id:'side'},h('a',{class:'brand',href:'/'},phage(24),'local-cpu-llm'),nav.map(([u,t])=>h('a',{class:'nav'+(u===active?' on':''),href:u},t)),h('div',{id:'extra'}),
+  const side=h('aside',{id:'side'},h('a',{class:'brand',href:'/'},mascot(24),'local-cpu-llm'),nav.map(([u,t])=>h('a',{class:'nav'+(u===active?' on':''),href:u},t)),h('div',{id:'extra'}),
    h('div',{id:'who'},menu,h('button',{class:'plain',onclick:e=>{e.stopPropagation();menu.hidden=!menu.hidden;menu.style.bottom='44px'}},me.name+(admin?' · admin':''))));
   document.addEventListener('click',()=>{menu.hidden=true});
   const main=$('main');if(me.viewing_as_user)main.prepend(h('div',{id:'viewbar'},h('span',null,'You see what a normal user sees, with your own chats and projects.'),h('button',{class:'small',onclick:()=>LLM.view(false)},'Back to admin')));const shell=h('div',{class:'shell'});document.body.prepend(h('button',{id:'burger','aria-label':'Menu',onclick:e=>{e.stopPropagation();side.classList.toggle('open')}},'☰'),shell);shell.append(side,main);main.onclick=()=>side.classList.remove('open');

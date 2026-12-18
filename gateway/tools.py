@@ -450,6 +450,27 @@ def must_calculate(text, names):
 MUST = "\n(Call the tool {} for this; do not calculate yourself.)"
 
 
+class Names(list):
+    """Tool names; late: {number of the user message (from 0): tools that came up there first}."""
+    def __init__(self, it=()):
+        super().__init__(it)
+        self.late = {}
+
+
+def place(messages, late, extra=None):
+    """Describe each late tool in the user message where it came up. The tool list at the top of the prompt then never changes during
+    a conversation; one change there would make the server read everything again. The chat template leaves these tools out of its
+    list (late_tools), but they are in "tools" as usual, so calls are parsed the same way."""
+    out, i = [], -1
+    for m in messages:
+        if m.get("role") == "user" and isinstance(m.get("content"), str):
+            i += 1
+            if late.get(i):
+                m = {**m, "content": m["content"] + "\n\nList of more tools: " + json.dumps([schema(n, extra) for n in late[i]], ensure_ascii=False)}
+        out.append(m)
+    return out
+
+
 def schema(name, extra=None):
     t = (extra or {}).get(name) or TOOLS[name]
     return {"type": "function", "function": {"name": name, "description": t["description"],

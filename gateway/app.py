@@ -16,7 +16,7 @@
 
 Dependencies: starlette, uvicorn, httpx. No psutil: /proc is enough on Linux.
 """
-import asyncio, collections, contextlib, json, math, os, re, secrets, shutil, time, tomllib
+import asyncio, collections, contextlib, functools, json, math, os, re, secrets, shutil, time, tomllib
 from pathlib import Path
 
 import httpx
@@ -850,7 +850,28 @@ def _tool_names(spec, messages, acc):
     no = [n for n in names if not Pol.may_use(p, n)]
     if no and not auto and spec != "all" and not (isinstance(spec, str) and spec in T.SETS):
         raise ValueError(f"not allowed for this account: {', '.join(no)}")
-    return [n for n in names if n not in no]
+    out = T.Names(n for n in names if n not in no)
+    if auto:                             # which tools only came up in a later question: see T.place
+        extra = {**P.custom_tools(acc), **P.agent_tool(acc)}
+        first = set(T.select(spec, texts[:1], extra))
+        known = set(first)
+        if any(n in first for n in out):
+            for i in range(1, len(texts)):
+                new = [n for n in T.select(spec, texts[:i + 1], extra) if n not in known]
+                known.update(new)
+                if new := [n for n in new if n in out]:
+                    out.late[i] = new
+    return out
+
+
+@functools.lru_cache(maxsize=32)
+def _late_ok(template, mtime):
+    return "late_tools" in (ROOT / template).read_text()
+
+
+def _places_tools(model):
+    t = _models().get(model, {}).get("chat_template")
+    return bool(t) and (ROOT / t).exists() and _late_ok(t, (ROOT / t).stat().st_mtime)
 
 
 def _tool_body(body, names, extra):
@@ -885,7 +906,9 @@ async def _agent(acc, path, body, names, want, keep, client_id=None, priority=1,
     whatever text came before it belongs to those messages, not to the answer. Failures yield {"error": ...}."""
     chain = chain or P.Chain(acc)             # agents calling agents: shared depth and budget
     extra = {**P.custom_tools(acc), **P.agent_tool(acc, chain)}
+    late = getattr(names, "late", {})
     names = [n for n in names if n != "ask_agent" or n in extra]
+    late = {i: [n for n in l if n in names] for i, l in late.items()}
     body = dict(body)
     g, out = _guard(acc, body.pop("guard", None)), None
     if g:
@@ -907,8 +930,7 @@ async def _agent(acc, path, body, names, want, keep, client_id=None, priority=1,
             return
     body = _tool_body(body, names, extra)
     plain, last, had = body["messages"], body["messages"][-1], {}       # had: results of this request by call
-    if names and last.get("role") == "user" and isinstance(last.get("content"), str) and (must := T.must_calculate(last["content"], names)):
-        body["messages"] = plain[:-1] + [{**last, "content": last["content"] + T.MUST.format(must)}]      # for the first step only
+    must = T.must_calculate(last["content"], names) if names and last.get("role") == "user" and isinstance(last.get("content"), str) else None
     me = {"client_id": client_id[:64] if client_id else None, "account": acc["name"], "cancelled": False}
     agents[id(me)] = me
     total = {"prompt_n": 0, "predicted_n": 0, "prompt_ms": 0.0, "predicted_ms": 0.0}
@@ -924,7 +946,12 @@ async def _agent(acc, path, body, names, want, keep, client_id=None, priority=1,
                 yield json.loads(err.body)
                 return
             want = model
-            _think_off(model, body) if step == 0 else None
+            if step == 0:
+                _think_off(model, body)
+                if late and _places_tools(model):     # later tools are described where they came up, so the cached start stays valid
+                    plain = T.place(plain, late, extra)
+                    body["chat_template_kwargs"] = {**(body.get("chat_template_kwargs") or {}), "late_tools": [n for l in late.values() for n in l]}
+                body["messages"] = plain[:-1] + [{**plain[-1], "content": plain[-1]["content"] + T.MUST.format(must)}] if must else plain      # the hint: first step only
             text, think, calls, finish, timings, usage, ttft = "", "", {}, None, None, None, None
             live = {"content": Gd.Stream(out), "reasoning_content": Gd.Stream(out)} if out else None
             ans = Chk.Answer(checks) if any(c.get("output", True) for c in checks) else None
@@ -1977,6 +2004,7 @@ async def lifespan(app):
 
 
 import projects as P                     # these need the functions above
+import live as Live                      # answers that go on when the page is left
 import admin as Adm
 import auth as Auth
 import context as Ctx
@@ -1999,11 +2027,11 @@ app = Starlette(
         Route("/v1/chats", chats, methods=["GET", "POST"]),
         Route("/v1/chats/{cid}", chat_item, methods=["GET", "PATCH", "DELETE"]),
         Route("/v1/chats/{cid}/{action}", abortable(chat_action), methods=["POST"]),
-        Route("/v1/models", list_models),
+        *Live.routes, Route("/v1/models", list_models),
         Route("/v1/tasks", tasks_list),
         Route("/v1/tasks/{name}", task_item, methods=["GET", "PUT", "DELETE"]),
         Route("/v1/tasks/{name}/run", abortable(task_run), methods=["POST"]),
-        Route("/v1/{path:path}", abortable(proxy), methods=["GET", "POST"]),
+        Route("/v1/{path:path}", Live.keepable(abortable(proxy)), methods=["GET", "POST"]),
         Mount("/static", StaticFiles(directory=ROOT / "web")),
         Route("/{name}", page),
     ],

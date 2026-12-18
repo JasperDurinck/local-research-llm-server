@@ -42,6 +42,14 @@
 {%- if not messages %}
     {{- raise_exception('No messages provided.') }}
 {%- endif %}
+{#- late_tools: names the gateway describes in a later user message, so that this part of the prompt stays the same #}
+{%- if tools and late_tools is defined and late_tools %}
+    {%- set keep = namespace(tools=[]) %}
+    {%- for tool in tools %}
+        {%- if tool["function"]["name"] not in late_tools %}{%- set keep.tools = keep.tools + [tool] %}{%- endif %}
+    {%- endfor %}
+    {%- set tools = keep.tools %}
+{%- endif %}
 {%- if tools and tools is iterable and tools is not mapping %}
     {{- '<|im_start|>system\n' }}
     {{- "# Tools\n\nYou have access to the following functions:\n\n<tools>" }}

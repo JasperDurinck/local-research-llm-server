@@ -28,7 +28,8 @@ def chunk(delta, finish=None, **kw):
 
 
 class Stream(httpx.AsyncByteStream):
-    def __init__(self, r): self.r = r
+    def __init__(self, r): self.r, self.closed = r, False
+    async def aclose(self): self.closed = True         # like a real connection: the reader then gets an error
     async def __aiter__(self):
         open_streams[0] += 1
         tm = {"prompt_n": 5, "cache_n": 3, "predicted_n": 2, "prompt_ms": 10.0, "predicted_ms": 10.0}
@@ -36,6 +37,7 @@ class Stream(httpx.AsyncByteStream):
             if self.r == "SLOW":
                 for _ in range(400):
                     yield chunk({"content": "x"}); await asyncio.sleep(0.05)
+                    if self.closed: raise httpx.ReadError("closed")
             if isinstance(self.r, dict):
                 a = json.dumps(self.r["args"])
                 yield chunk({"tool_calls": [{"index": 0, "id": "c1", "type": "function", "function": {"name": self.r["call"], "arguments": a[:3]}}]})
