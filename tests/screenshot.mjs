@@ -15,7 +15,7 @@ try {
     {role: 'user', by: 'alex', content: 'Plate 12 has 96 wells. 7 failed and 3 are empty. What share of the filled wells failed, and which of these notes need a second look?\n\nA4: "bubble, repeated, ok"\nC7: "label unreadable"\nF2: "value 10x higher than duplicate"'},
     {role: 'assistant', reasoning: 'Filled wells: 96 - 3 = 93. The calculator gives the share. Then go through the notes.', runs: [{name: 'calculator', arguments: '{"expression":"7/(96-3)*100"}', result: {result: 7.526881720430108}}],
       content: '**7.5% of the filled wells failed** (7 of 93).\n\n| Well | Second look? | Why |\n|---|---|---|\n| A4 | No | Repeated and marked as ok |\n| C7 | Yes | The sample cannot be identified |\n| F2 | Yes | It differs 10 times from its duplicate |\n\nI cannot tell from the note whether F2 itself or its duplicate is wrong.'}]});
-  await ev(`(async()=>{for(const c of ${JSON.stringify(chats)})await LLM.put('/v1/webchats/'+c.id,c);localStorage.setItem('llm_model','ling-3.0-tiny');localStorage.setItem('llm_theme','light')})()`);
+  await ev(`(async()=>{for(const c of ${JSON.stringify(chats)})await LLM.put('/v1/webchats/'+c.id,c);localStorage.setItem('llm_model','ling-3.0-tiny');localStorage.setItem('llm_theme','dark')})()`);
   await cdp('Page.navigate', {url: BASE + '/chat#main'}); await until(`document.querySelectorAll('.msg').length===2&&!document.querySelector('#ctx').hidden&&document.querySelector('#hint').textContent`); await sleep(700); await ev(`document.activeElement.blur()`);
   fs.writeFileSync(out, Buffer.from((await cdp('Page.captureScreenshot', {format: 'png'})).data, 'base64')); console.log(out, Math.round(fs.statSync(out).size / 1024) + ' KB');
   // the same page answers "can the thinking be opened while the answer is written?"
