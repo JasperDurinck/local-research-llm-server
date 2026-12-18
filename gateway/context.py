@@ -3,7 +3,7 @@ own conversations. Everything is looked up by account, so nobody reaches another
 
 Editing early messages makes the model read everything after the change again; the part before it stays cached.
 """
-import json
+import json, re
 
 import httpx
 from starlette.responses import JSONResponse
@@ -130,7 +130,7 @@ async def webchat(request, acc, j):
     wid = request.path_params["wid"]
     if request.method == "DELETE":
         return {"deleted": A.item_delete(acc["name"], "webchat", wid)}
-    if not (0 < len(wid) <= 64) or len(json.dumps(j)) > 5_000_000 or not isinstance(j.get("messages"), list):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", wid) or len(json.dumps(j)) > 5_000_000 or not isinstance(j.get("messages"), list):
         raise ValueError("not a conversation, or larger than 5 MB")
     A.item_put(acc["name"], "webchat", wid, {**j, "id": wid})
     return {"saved": wid}

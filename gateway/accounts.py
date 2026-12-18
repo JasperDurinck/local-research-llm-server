@@ -423,6 +423,10 @@ def item_put(account, kind, name, data):
                  "DO UPDATE SET data=excluded.data, updated=excluded.updated", (account, kind, name, json.dumps(data), time.time()))
 
 
+def item_count(account, kind):
+    return db().execute("SELECT COUNT(*) FROM items WHERE account=? AND kind=?", (account, kind)).fetchone()[0]
+
+
 def item_delete(account, kind, name):
     return db().execute("DELETE FROM items WHERE account=? AND kind=? AND name=?", (account, kind, name)).rowcount > 0
 

@@ -34,7 +34,12 @@ code,pre{font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace}code{backgrou
 #toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:var(--text);color:var(--bg);padding:8px 16px;border-radius:8px;z-index:50;max-width:80vw}
 dialog{border:1px solid var(--border);border-radius:12px;background:var(--surface);color:var(--text);padding:20px 22px;width:min(560px,92vw)}dialog::backdrop{background:#0006}
 .center{min-height:100vh;display:grid;place-items:center;padding:20px}.center .card{width:min(400px,100%);padding:26px}.center label{display:block;margin-bottom:12px}.center input:not([type=checkbox]),.center button.full,.center a.full{width:100%;display:block;margin-top:3px}
+#viewbar{display:flex;gap:12px;align-items:center;justify-content:center;flex-wrap:wrap;padding:7px 14px;background:var(--soft);border-bottom:1px solid var(--border);font-size:13px;position:sticky;top:0;z-index:5}
+#main:has(#viewbar) #chat{height:calc(100% - 44px)}
+.tabs{display:flex;gap:4px;flex-wrap:wrap;border-bottom:1px solid var(--border);margin:14px 0 16px}.tabs button{border:0;background:none;border-radius:0;padding:8px 12px;border-bottom:2px solid transparent;margin-bottom:-1px}.tabs button.on{border-color:var(--accent);font-weight:600}
+.filetext{max-height:60vh;white-space:pre-wrap;overflow-wrap:anywhere}
 /* chat */
+#extra .head{font-size:12px;color:var(--text2);padding:10px 10px 2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pick{max-height:180px;overflow:auto;text-align:left}.pick label{display:block;font-size:14px;padding:2px 0}
 #chat{display:grid;grid-template-rows:1fr auto;height:100%}#scroll{overflow-y:auto}#log,#composer .in{max-width:780px;margin:0 auto;padding:0 22px}#log{padding-top:26px;padding-bottom:40px}
 .msg{margin-bottom:22px}.msg.user .body{background:var(--side);border:1px solid var(--border);border-radius:14px;padding:9px 14px;white-space:pre-wrap;overflow-wrap:anywhere;width:fit-content;max-width:85%;margin-left:auto}.msg .body{overflow-wrap:anywhere}.msg .body>:last-child{margin-bottom:0}
 .msg details{font-size:13px;color:var(--text2);margin-bottom:8px}.msg details>div,.msg details>pre{border-left:2px solid var(--border);border-radius:0;background:none;border-top:0;border-right:0;border-bottom:0;padding:2px 12px;margin:6px 0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:340px;overflow:auto}.msg summary{cursor:pointer}

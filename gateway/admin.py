@@ -41,7 +41,7 @@ async def me(request, acc, j):
     s, lim = A.settings(), acc.get("limits") or {}
     a = A.get(acc["name"]) or {}
     cap = G.token_cap(acc)
-    return {"name": acc["name"], "role": acc["role"], "email": a.get("email"), "models": G._allowed(acc), "built_in_admin": acc["name"] == "admin",
+    return {"name": acc["name"], "role": acc["role"], "email": a.get("email"), "models": G._allowed(acc), "built_in_admin": acc["name"] == "admin", "viewing_as_user": bool(acc.get("viewing")),
             "has_password": A.has_password(acc["name"]), "prompts_are_logged": s["log_content"],
             "limits": {"max_requests": None if G._admin(acc) else lim.get("max_requests") or s["max_requests"], "tokens_per_day": cap or None,
                        "tokens_today": A.tokens_today(acc["name"]), "max_keep_alive_min": None if G._admin(acc) else s["max_keep_alive_min"]}}
@@ -111,6 +111,7 @@ async def account(request, acc, j):
             raise ValueError("you cannot delete or disable your own account")
         await G.cancel_matching(lambda i: i.get("account") == name)
     if request.method == "DELETE":
+        G.W.forget_account(name)
         A.delete(name)
         shutil.rmtree(G.TASKS / name, ignore_errors=True)
         return {"deleted": name}

@@ -568,6 +568,8 @@ def _over_limit(acc):
 
 def _authorized(request):
     acc = _account(request)
+    if acc and acc["role"] == "admin" and request.headers.get("x-llm-view") == "user":
+        acc = {**acc, "role": "user", "viewing": True}      # an admin looking at what normal users get; can only take rights away
     request.state.acc = acc
     return acc
 
@@ -699,7 +701,7 @@ def abortable(handler):
             return too_big
         if len(await request.body()) > MAX_BODY:      # cached by Starlette; afterwards only a disconnect can arrive
             return too_big
-        acc = _account(request)
+        acc = _authorized(request)
         if acc and not _admin(acc) and request.method == "POST":
             n = sum(v == acc["name"] for v in busy.values())
             cap = (acc.get("limits") or {}).get("max_requests") or A.settings()["max_requests"]
@@ -1030,7 +1032,7 @@ async def proxy(request):
         if "priority" in j:
             prio = _priority(request, j)
             body = json.dumps(j).encode()
-        if path == "/v1/chat/completions" and ("profile" in j or "think" in j or "guard" in j):
+        if path == "/v1/chat/completions" and ("profile" in j or "think" in j or "guard" in j or "project" in j or "files" in j):
             try:
                 P.expand(acc, j)
             except ValueError as ex:
@@ -1779,7 +1781,7 @@ async def healthz(request):
                          "loaded": [m["model"] for m in s["loaded"]]})
 
 
-PAGES = {"", "login", "chat", "models", "usage", "status", "settings"}
+PAGES = {"", "login", "chat", "projects", "models", "usage", "status", "settings"}
 
 
 async def page(request):
@@ -1809,6 +1811,7 @@ async def lifespan(app):
         f.replace(TASKS / "admin" / f.name)
     A.db()
     A.registration_token()
+    W.init()
     A.jobs_recover()
     A.import_old_log(ROOT / "logs" / "requests.jsonl")
     for r in reversed(A.log_list(limit=200)):     # the dashboard's history survives a restart
@@ -1828,6 +1831,7 @@ import admin as Adm
 import auth as Auth
 import context as Ctx
 import compact as Cmp
+import workspaces as W
 import hub as H
 import fake
 
@@ -1839,7 +1843,7 @@ app = Starlette(
         Route("/admin/unload", admin_unload, methods=["POST"]), Route("/admin/keepalive", admin_keepalive, methods=["POST"]),
         Route("/admin/cancel", cancel, methods=["POST"]),
         Route("/v1/cancel", cancel, methods=["POST"]),
-        Route("/v1/tools", tools_list), Route("/v1/tools/{name}", tool_call, methods=["POST"]), *P.routes, *Adm.routes, *Auth.routes, *Ctx.routes, *Cmp.routes,
+        Route("/v1/tools", tools_list), Route("/v1/tools/{name}", tool_call, methods=["POST"]), *P.routes, *Adm.routes, *Auth.routes, *Ctx.routes, *Cmp.routes, *W.routes,
         Route("/v1/chats", chats, methods=["GET", "POST"]),
         Route("/v1/chats/{cid}", chat_item, methods=["GET", "PATCH", "DELETE"]),
         Route("/v1/chats/{cid}/{action}", abortable(chat_action), methods=["POST"]),

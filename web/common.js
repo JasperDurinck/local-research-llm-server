@@ -10,7 +10,8 @@ const dur=s=>s==null?'–':s<60?(s<10?s.toFixed(1):Math.round(s))+' s':s<3600?Ma
 const when=t=>t?new Date(t*1000).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'}):'never';
 function toast(t){const o=$('toast');o&&o.remove();const e=h('div',{id:'toast',role:'status'},t);document.body.append(e);setTimeout(()=>e.remove(),3500)}
 const LLM={me:null,
- headers:()=>({'Content-Type':'application/json','X-LLM-Web':'1'}),
+ headers:()=>({'Content-Type':'application/json','X-LLM-Web':'1',...(sessionStorage.getItem('llm_view')==='user'?{'X-LLM-View':'user'}:{})}),
+ view(on){on?sessionStorage.setItem('llm_view','user'):sessionStorage.removeItem('llm_view');location.href='/'},
  async raw(path,opt={}){const r=await fetch(path,{...opt,headers:{...LLM.headers(),...(opt.headers||{})}});
   if(r.status===401&&LLM.me){location.href='/login?next='+encodeURIComponent(location.pathname+location.hash);throw new Error('signed out')}return r},
  async call(method,path,body){const r=await LLM.raw(path,{method,body:body===undefined?undefined:JSON.stringify(body)});const t=await r.text();let j;try{j=JSON.parse(t)}catch(e){j=t}
@@ -18,7 +19,7 @@ const LLM={me:null,
  get:p=>LLM.call('GET',p),post:(p,b={})=>LLM.call('POST',p,b),put:(p,b)=>LLM.call('PUT',p,b),patch:(p,b)=>LLM.call('PATCH',p,b),del:p=>LLM.call('DELETE',p,{}),
  // run an action from a button: disabled while it runs, errors shown
  act:(fn,done)=>async ev=>{const b=ev&&ev.currentTarget;if(b&&b.tagName==='BUTTON')b.disabled=true;try{const r=await fn(ev);if(done)toast(done);return r}catch(e){toast(e.message)}finally{if(b)b.disabled=false}},
- async signOut(){await fetch('/v1/logout',{method:'POST',headers:LLM.headers()});location.href='/login'},
+ async signOut(){sessionStorage.removeItem('llm_view');await fetch('/v1/logout',{method:'POST',headers:LLM.headers()});location.href='/login'},
  poll(fn,ms){const go=async()=>{let next;if(!document.hidden)try{next=await fn()}catch(e){}setTimeout(go,typeof next==='number'?next:ms)};go()},
  async start(active){ // sign-in check + page frame; returns the account
   const old=localStorage.getItem('llm_key'); // older versions kept the key here: swap it for a session
@@ -26,12 +27,12 @@ const LLM={me:null,
   let r;try{r=await fetch('/v1/me',{headers:LLM.headers()})}catch(e){document.body.textContent='The server is not reachable.';throw e}
   if(!r.ok){location.href='/login?next='+encodeURIComponent(location.pathname+location.hash);return new Promise(()=>{})}
   const me=LLM.me=await r.json(),admin=me.role==='admin';
-  const nav=[['/','Home'],['/chat','Chat'],['/models','Models'],['/usage','Usage'],...(admin?[['/status','Status']]:[]),['/settings','Settings']];
-  const menu=h('div',{class:'menu',hidden:true,id:'whomenu'},h('a',{href:'/settings#account'},'Account and API keys'),h('a',{href:'/v1/help',target:'_blank'},'API guide'),h('button',{onclick:LLM.signOut},'Sign out'));
+  const nav=[['/','Home'],['/chat','Chat'],['/projects','Projects'],['/models','Models'],['/usage','Usage'],...(admin?[['/status','Status']]:[]),['/settings','Settings']];
+  const menu=h('div',{class:'menu',hidden:true,id:'whomenu'},h('a',{href:'/settings#account'},'Account and API keys'),h('a',{href:'/v1/help',target:'_blank'},'API guide'),admin&&h('button',{onclick:()=>LLM.view(true)},'View as a normal user'),h('button',{onclick:LLM.signOut},'Sign out'));
   const side=h('aside',{id:'side'},h('a',{class:'brand',href:'/'},'local-cpu-llm'),nav.map(([u,t])=>h('a',{class:'nav'+(u===active?' on':''),href:u},t)),h('div',{id:'extra'}),
    h('div',{id:'who'},menu,h('button',{class:'plain',onclick:e=>{e.stopPropagation();menu.hidden=!menu.hidden;menu.style.bottom='44px'}},me.name+(admin?' · admin':''))));
   document.addEventListener('click',()=>{menu.hidden=true});
-  const main=$('main');const shell=h('div',{class:'shell'});document.body.prepend(h('button',{id:'burger','aria-label':'Menu',onclick:e=>{e.stopPropagation();side.classList.toggle('open')}},'☰'),shell);shell.append(side,main);main.onclick=()=>side.classList.remove('open');
+  const main=$('main');if(me.viewing_as_user)main.prepend(h('div',{id:'viewbar'},h('span',null,'You see what a normal user sees, with your own chats and projects.'),h('button',{class:'small',onclick:()=>LLM.view(false)},'Back to admin')));const shell=h('div',{class:'shell'});document.body.prepend(h('button',{id:'burger','aria-label':'Menu',onclick:e=>{e.stopPropagation();side.classList.toggle('open')}},'☰'),shell);shell.append(side,main);main.onclick=()=>side.classList.remove('open');
   return me}};
 // what the server says about a model that is being loaded: {model, percent, elapsed_s, left_s}
 function loadText(l){return 'Loading '+l.model+': '+l.percent+'%'+(l.percent>=99?', almost ready':l.left_s!=null?', about '+dur(Math.max(1,l.left_s))+' left':'')}

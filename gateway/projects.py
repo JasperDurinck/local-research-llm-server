@@ -63,6 +63,8 @@ def expand(acc, j):
     """Resolve the gateway's extras "profile" and "think" in a chat request, in place. Request values win."""
     if "guard" in j:
         Gd.check(j["guard"])
+    if "project" in j or "files" in j:
+        G.W.expand(acc, j)
     name = j.pop("profile", None)
     if name:
         p = visible(acc["name"], "profile").get(name)
