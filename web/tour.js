@@ -9,7 +9,7 @@
   {at:'/chat',on:'#attach',say:'Add a file here, or just drop it in the window.'},
   {at:'/chat',on:'#ctx',say:'This is how full its head is. Near 100% it can no longer follow: shorten the chat under Options, or start a new one.'},
   {at:'/chat',on:'#more',say:'Options: which tools it may use, how long the answer may be, and your own instructions for this chat.'},
-  {at:'/chat',on:'#extra',side:1,say:'Your chats. They are private. With ⋯ next to a chat you can share, archive or delete it.'},
+  {at:'/chat',on:'#extra',side:1,say:'Your chats. They are private. With ⋯ next to a chat you can rename, share, archive or delete it.'},
   {at:'/agents',on:nav('/agents'),side:1,say:'Agents are the model with one job: their own instructions, tools and memory. Make one for something you do often, and share it with colleagues.'},
   {at:'/agents',on:nav('/projects'),side:1,say:'A project keeps chats, files and results together, alone or with others.'},
   {at:'/agents',on:nav('/messages'),side:1,say:'Write to your colleagues here. No model reads along.'},
