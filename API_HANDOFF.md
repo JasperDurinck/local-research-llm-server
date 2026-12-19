@@ -111,6 +111,8 @@ Rules for getting cache hits:
   by themselves, so use long timeouts); and `booked` if slots are reserved for someone else.
 - If the admin has switched bookings on: `GET /v1/bookings` shows what is taken, `POST /v1/bookings {"model", "slots": 1, "start", "end", "reason"}` asks for a time
   (seconds since 1970), `DELETE /v1/bookings/{id}` cancels. A booking that is not used is released after some minutes.
+- If the admin has switched the calendar on: `GET /v1/calendar?from=&to=` (seconds since 1970, at most 62 days) shows when the server is closed, how much computing power there is and what is
+  booked. `GET /v1/me` has the nearest closing as `notice`. While closed, requests get 503 with type `closed` and the time it ends; background jobs can be handed in and start afterwards.
 
 ## Background jobs: no open connection
 

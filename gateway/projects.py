@@ -377,7 +377,7 @@ def in_hours(spec, hour):
 def may_run():
     """The admin's conditions for background work: hours, and how busy the rest of the machine is."""
     cfg = G._config()
-    if G.R.pauser.paused:
+    if G.R.pauser.paused or G.Ag_.now_is("down"):
         return False
     if not in_hours(cfg.get("JOB_HOURS", ""), time.localtime().tm_hour):
         return False
@@ -403,6 +403,7 @@ async def worker():
                     G.AL.prune()
                     G.Hist.prune()
                     G.Talks.prune()
+                    G.Ag_.prune()
                 continue
             if not may_run():
                 await asyncio.sleep(5)

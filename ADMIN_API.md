@@ -52,6 +52,8 @@ passwords, keys or secrets in a call (write `"env:NAME"` and say that NAME goes 
 | `GET /admin/usage?by=account&days=30`, `GET /admin/requests?limit=50&errors=1&q=text` | usage; request log without texts |
 | `GET /v1/queue`, `POST /v1/cancel {"client_id"}` | the queue; stop a request |
 | `GET /v1/bookings`, `PATCH /v1/bookings/{id} {"status": "approved", "note"?}` | bookings; approve or decline (`"declined"`). Rules: `PUT /admin/settings {"bookings": {"enabled": true, "auto_hours": 2, "max_hours": 24}}` |
+| `PUT /admin/settings {"calendar": {"enabled": true, "notice_h": 24}}` | the calendar: on or off, and how many hours ahead every page tells people |
+| `POST /admin/calendar {"kind", "title", "start", "end", "repeat"?, "until"?, "share"?, "device"?, "note"?}`, `PATCH` / `DELETE /admin/calendar/{id}` | `kind`: `down` (closed: only admins can use a model, background work waits), `compute` (an announcement, with `share` in percent of `device`: `cpu`, `gpu` or `all`), `info`. Times are seconds since 1970; `repeat`: `daily`, `weekdays`, `weekly`. |
 | `GET /admin/configs` / `POST {"name", "note"?}` | saved configurations / save the present setup |
 | `GET /admin/configs/{name}` | one as TOML |
 | `POST /admin/configs/{name}/restore {"dry_run": true}` | what would change; `false` restores it |

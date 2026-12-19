@@ -119,6 +119,18 @@ downloaded there, because it holds the chats of everyone. In a terminal:
 | `scripts/restore.sh --test` | is the newest backup good? `scripts/restore.sh NAME` puts one back |
 | `logs/gateway.log` | what went wrong |
 
+## Closing for maintenance, and other plans
+
+Switch it on under Settings, Calendar. Then **More, Calendar, Add**:
+
+| what | does |
+|---|---|
+| Closed | really closes: nobody but admins can use a model, background work waits. An answer that has begun is finished. Nothing is restarted or shut down for you. |
+| Computing power | only tells people, for example "40% of the processor, every weekday from 9 to 17". To really limit it, use Settings, Machine. |
+| Something else | only tells people |
+
+Each can repeat daily, on weekdays or weekly. Closed times and less computing power appear at the top of every page, 24 hours ahead unless you choose otherwise. Times are those of the server's clock.
+
 ## A new version
 
 ```bash

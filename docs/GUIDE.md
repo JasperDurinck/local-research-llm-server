@@ -52,6 +52,8 @@ calculator, does not ask.
 
 - **Projects** keep chats, files and results together, alone or with others.
 - **Messages** are between people, if your admin switched them on. No model reads along.
+- **Calendar** (under More, if your admin switched it on): per day, week or month, when the server is closed, how much computing power there is, when background work runs, and what is booked.
+  A line at the top of every page tells you about a closing ahead of time.
 
 ## Where is my data?
 
@@ -76,6 +78,7 @@ it runs.
 | "This conversation no longer fits" | Options, Shorten, or a new chat |
 | the answer stops in the middle | Continue, under the answer |
 | the answer is nonsense | ask again in a new chat, shorter and more precise, or choose another model |
+| "The server is closed until ..." | an admin planned this; your chats can still be read, and background jobs start by themselves afterwards |
 | "The connection was lost" | wait: the server goes on, and the page picks it up |
 
 Anything else: ask your admin, and say at what time it happened.

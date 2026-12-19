@@ -790,6 +790,10 @@ def _err(status, message, type_):
 
 async def _acquire(rid, want):
     """Load `want` for request rid. Returns (model, None) or (None, error response)."""
+    loop = inflight[rid].get("loop") or {}             # an answer with tools comes back here for each step: what has begun goes on
+    if not loop.get("begun") and (e := Ag_.closed_for(inflight[rid].get("account"))):
+        _finish(rid, 503, error="closed: see the calendar")
+        return None, e
     try:
         model = await ensure_loaded(want, rid)
     except Busy as e:
@@ -824,6 +828,7 @@ async def _acquire(rid, want):
     except BaseException:
         _finish(rid, 499, error="client disconnected while waiting in the queue")
         raise
+    loop["begun"] = True
     B.used(inflight[rid].get("account"), model)
     inflight[rid].update(active=True, ticket=ticket, inst=sched.inst(ticket), load_wait_s=round(time.time() - inflight[rid]["start"], 2))
     if inflight[rid].get("cancelled"):
@@ -1958,13 +1963,13 @@ class Static(StaticFiles):
         return r
 
 
-PAGES = {"", "login", "chat", "agents", "tools", "api", "projects", "models", "usage", "status", "settings", "console", "bookings", "data", "messages", "guide", "storage"}
+PAGES = {"", "login", "chat", "agents", "tools", "api", "projects", "models", "usage", "status", "settings", "console", "bookings", "data", "messages", "guide", "storage", "calendar"}
 
 
 async def page(request):
     name = request.path_params.get("name", "")
-    if name == "dashboard":                           # its name in earlier versions
-        return RedirectResponse("/status")
+    if name in ("dashboard", "bookings"):             # names in earlier versions
+        return RedirectResponse({"dashboard": "/status", "bookings": "/calendar"}[name])
     if name not in PAGES:
         return Response("not found", status_code=404)
     s, text = A.settings(), (ROOT / "web" / f"{name or 'home'}.html").read_text()
@@ -1981,7 +1986,7 @@ async def page(request):
 def tables():
     """Everything the program stores, made if it is not there yet."""
     A.db()
-    for m in (W, Ag, Web, Media, AL, Talks, B, Tk):
+    for m in (W, Ag, Web, Media, AL, Talks, B, Tk, Ag_):
         m.init()
     if A.db_url():
         A.db().secure()
@@ -2027,6 +2032,7 @@ import live as Live                      # answers that go on when the page is l
 import admin as Adm
 import adminlog as AL                    # what admins changed
 import storage as Store                  # the database and backups, for admins
+import agenda as Ag_                     # the calendar
 import history as Hist                    # are chats kept, and for how long
 import welcome as Welcome                 # rules at the first use, the tour
 import talks as Talks                     # messages between people
@@ -2059,7 +2065,7 @@ app = Starlette(
         Route("/v1/chats", chats, methods=["GET", "POST"]),
         Route("/v1/chats/{cid}", chat_item, methods=["GET", "PATCH", "DELETE"]),
         Route("/v1/chats/{cid}/{action}", abortable(chat_action), methods=["POST"]),
-        *Live.routes, *Web.routes, *Data.routes, *Media.routes, *Ap.routes, *Cli.routes, *Talks.routes, *Welcome.routes, *Store.routes, *AL.routes(), Route("/v1/models", list_models),
+        *Live.routes, *Web.routes, *Data.routes, *Media.routes, *Ap.routes, *Cli.routes, *Talks.routes, *Welcome.routes, *Store.routes, *Ag_.routes, *AL.routes(), Route("/v1/models", list_models),
         *Tk.routes,
         Route("/v1/{path:path}", Live.keepable(abortable(proxy)), methods=["GET", "POST"]),
         Mount("/static", Static(directory=ROOT / "web")),

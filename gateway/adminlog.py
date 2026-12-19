@@ -12,7 +12,7 @@ WORDS = [(r"PUT /admin/settings", "changed settings"), (r"PUT /admin/machine", "
          (r"POST /admin/models", "added a model"), (r"PATCH /admin/models/([^/]+)", "changed model {}"), (r"DELETE /admin/models/([^/]+)", "deleted the file of model {}"), (r"POST /admin/models/([^/]+)/download", "downloaded model {}"),
          (r"DELETE /admin/models/([^/]+)/download", "stopped the download of model {}"), (r"POST /admin/manifest", "applied a setup file"), (r"POST /admin/database/backup", "made a backup"), (r"POST /admin/database/check", "checked the database"),
          (r"POST /admin/database/restart-database", "restarted the database"), (r"POST /admin/database/restart-server", "restarted the server"), (r"POST /admin/database/delete-old", "deleted an old database"), (r"POST /admin/configs", "saved the setup"), (r"DELETE /admin/configs/(.+)", "deleted saved setup {}"),
-         (r"POST /admin/configs/(.+)/restore", "restored setup {}"), (r"PATCH /v1/bookings/(.+)", "decided on booking {}")]
+         (r"POST /admin/configs/(.+)/restore", "restored setup {}"), (r"POST /admin/calendar", "added to the calendar"), (r"PATCH /admin/calendar/(.+)", "changed the calendar"), (r"DELETE /admin/calendar/(.+)", "deleted from the calendar"), (r"PATCH /v1/bookings/(.+)", "decided on booking {}")]
 SKIP = re.compile(r"/admin/scripts|/admin/load|/admin/cancel")
 
 

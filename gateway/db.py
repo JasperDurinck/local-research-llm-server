@@ -272,7 +272,7 @@ SEE = {
     "talks": f"{IN('id', 'my_talks')} OR {ME} = ANY(string_to_array(pair, '|'))", "talk_people": IN("talk", "my_talks"), "talk_messages": IN("talk", "my_talks"), "talk_blocks": f"account={ME} OR blocked={ME}",
 }
 # without people's content: names, rights, settings, hashes of keys, bookings, the log of admins
-OPEN = {"accounts", "keys", "sessions", "settings", "invites", "bookings", "admin_log"}
+OPEN = {"accounts", "keys", "sessions", "settings", "invites", "bookings", "events", "admin_log"}
 OWN = {"chats", "jobs", "batches", "agent_memory", "requests"}      # new rows only in one's own name
 
 

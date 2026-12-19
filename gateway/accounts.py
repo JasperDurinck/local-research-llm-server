@@ -49,6 +49,7 @@ DEFAULT_SETTINGS = {"site_name": "", "site_text": "",      # what the page calls
                     "terms": {"enabled": False, "programs": False, "title": "", "text": "", "version": 1}, "tour": True,
                     "history": {"mode": "choice", "days": 0},      # are chats kept, and for how long (history.py)
                     "data_show": ["place", "safety", "kept", "leaves"],      # what the page "Your data" tells people, once it is shown
+                    "calendar": {"enabled": False, "notice_h": 24},      # agenda.py: closed, computing power, bookings; tell people so many hours ahead
                     "tool_approval": "first", "tool_max_s": 60,      # ask before the model uses a tool (approve.py); longest time limit of a tool
                     "admin_log_days": 730,      # what admins changed (adminlog.py)
                     "guard": {}, "guard_admins": False,      # filters for every account (guard.py); also for admins?
@@ -236,6 +237,10 @@ def check_settings(j, models):
         j["history"] = history.check_settings(j["history"])
     if "data_show" in j and not (isinstance(j["data_show"], list) and all(x in DEFAULT_SETTINGS["data_show"] for x in j["data_show"])):
         raise ValueError(f"data_show is a list of: {', '.join(DEFAULT_SETTINGS['data_show'])}")
+    if "calendar" in j:
+        import agenda
+        j["calendar"] = agenda.check_settings(j["calendar"])
+        agenda.forget()
     if "terms" in j:
         import welcome
         j["terms"] = welcome.check_settings(j["terms"])
