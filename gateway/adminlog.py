@@ -10,7 +10,8 @@ SECRET = re.compile(r"pass|secret|key|token$|headers|toml|code|authorization", r
 WORDS = [(r"PUT /admin/settings", "changed settings"), (r"PUT /admin/machine", "changed machine settings"), (r"POST /admin/accounts", "made an account"), (r"PATCH /admin/accounts/([^/]+)", "changed account {}"),
          (r"DELETE /admin/accounts/([^/]+)", "deleted account {}"), (r"POST /admin/accounts/([^/]+)/rotate", "made a new key for {}"), (r"POST /admin/invites", "made an invite"), (r"DELETE /admin/invites/(.+)", "withdrew invite {}"),
          (r"POST /admin/models", "added a model"), (r"PATCH /admin/models/([^/]+)", "changed model {}"), (r"DELETE /admin/models/([^/]+)", "deleted the file of model {}"), (r"POST /admin/models/([^/]+)/download", "downloaded model {}"),
-         (r"DELETE /admin/models/([^/]+)/download", "stopped the download of model {}"), (r"POST /admin/manifest", "applied a setup file"), (r"POST /admin/configs", "saved the setup"), (r"DELETE /admin/configs/(.+)", "deleted saved setup {}"),
+         (r"DELETE /admin/models/([^/]+)/download", "stopped the download of model {}"), (r"POST /admin/manifest", "applied a setup file"), (r"POST /admin/database/backup", "made a backup"), (r"POST /admin/database/check", "checked the database"),
+         (r"POST /admin/database/restart-database", "restarted the database"), (r"POST /admin/database/restart-server", "restarted the server"), (r"POST /admin/database/delete-old", "deleted an old database"), (r"POST /admin/configs", "saved the setup"), (r"DELETE /admin/configs/(.+)", "deleted saved setup {}"),
          (r"POST /admin/configs/(.+)/restore", "restored setup {}"), (r"PATCH /v1/bookings/(.+)", "decided on booking {}")]
 SKIP = re.compile(r"/admin/scripts|/admin/load|/admin/cancel")
 

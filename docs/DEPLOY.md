@@ -107,6 +107,9 @@ no texts unless you switch that on.
 
 ## Every day
 
+On the page: **More, Storage**. It shows how the database does and what takes the room, makes and checks a backup, and restarts the database or the server. A backup cannot be
+downloaded there, because it holds the chats of everyone. In a terminal:
+
 | | |
 |---|---|
 | `scripts/status.sh` | what runs |

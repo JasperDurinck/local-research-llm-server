@@ -46,6 +46,8 @@ passwords, keys or secrets in a call (write `"env:NAME"` and say that NAME goes 
 | `PATCH /admin/accounts/{name} {"pending": false, "tier", "role", "disabled", "note", "limits": {...}}` | approve or change one; `limits` takes the fields of a tier |
 | `GET` / `POST /admin/invites {"tier", "uses", "days", "note"}`, `DELETE /admin/invites/{id}` | codes that let people register without approval |
 | `DELETE /admin/accounts/{name}` | delete the account with its chats, files and keys |
+| `GET /admin/database` | the database: kind, size, what takes the room, per account, backups. Numbers only |
+| `POST /admin/database/{what}` | `backup`, `check` (the database and the newest backup), `restart-database` (only one of its own), `restart-server`, `delete-old {"name"}` (what is left after a move) |
 | `GET /admin/storage` | disk space: free, used, and per model file with its last use |
 | `GET /admin/usage?by=account&days=30`, `GET /admin/requests?limit=50&errors=1&q=text` | usage; request log without texts |
 | `GET /v1/queue`, `POST /v1/cancel {"client_id"}` | the queue; stop a request |

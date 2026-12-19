@@ -108,7 +108,7 @@ class Postgres:
 
     def __init__(self, url):
         check_url(url)
-        self.url, self.con, self._is = url, None, None
+        self.url, self.con, self._is, self._alone = url, None, None, False
         self._connect()
 
     def _connect(self):
@@ -141,6 +141,8 @@ class Postgres:
                 raise ValueError("this database user may not make a schema in this database (scripts/db.sh sql)")
             self.con.execute(f"CREATE SCHEMA {self.SCHEMA}")
         self.con.execute(f"SET search_path TO {self.SCHEMA}")
+        if self._alone:                                  # connected again: take that place back
+            self.con.execute("SELECT pg_try_advisory_lock(7238461)")
 
     def _for(self):
         """Tell the database for whom the next statement is, if that changed."""
@@ -207,6 +209,7 @@ class Postgres:
         """One server per database: a second one would run the same jobs twice. Held as long as this connection lives."""
         if not self._one("SELECT pg_try_advisory_lock(7238461)"):
             raise ValueError("another server already uses this database")
+        self._alone = True
 
     def secure(self):
         """The rules of row level security. Made again at every start, so they always fit this version."""

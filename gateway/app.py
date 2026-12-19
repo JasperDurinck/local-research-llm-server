@@ -336,7 +336,11 @@ class StartFailed(Exception):
 
 
 async def _run(script, *args, env=None):
-    p = await asyncio.create_subprocess_exec(str(ROOT / "scripts" / script), *args, stdin=asyncio.subprocess.DEVNULL,
+    return await _run_path(ROOT / "scripts" / script, *args, env=env)
+
+
+async def _run_path(script, *args, env=None):
+    p = await asyncio.create_subprocess_exec(str(script), *args, stdin=asyncio.subprocess.DEVNULL,
                                              stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
                                              start_new_session=True, env={**os.environ, **(env or {})})   # detached from the gateway's session
     limit = max(START_TIMEOUT_S, _cfg_float("LOAD_TIMEOUT_S", 360) + 30)
@@ -1954,7 +1958,7 @@ class Static(StaticFiles):
         return r
 
 
-PAGES = {"", "login", "chat", "agents", "tools", "api", "projects", "models", "usage", "status", "settings", "console", "bookings", "data", "messages", "guide"}
+PAGES = {"", "login", "chat", "agents", "tools", "api", "projects", "models", "usage", "status", "settings", "console", "bookings", "data", "messages", "guide", "storage"}
 
 
 async def page(request):
@@ -2022,6 +2026,7 @@ import projects as P                     # these need the functions above
 import live as Live                      # answers that go on when the page is left
 import admin as Adm
 import adminlog as AL                    # what admins changed
+import storage as Store                  # the database and backups, for admins
 import history as Hist                    # are chats kept, and for how long
 import welcome as Welcome                 # rules at the first use, the tour
 import talks as Talks                     # messages between people
@@ -2054,7 +2059,7 @@ app = Starlette(
         Route("/v1/chats", chats, methods=["GET", "POST"]),
         Route("/v1/chats/{cid}", chat_item, methods=["GET", "PATCH", "DELETE"]),
         Route("/v1/chats/{cid}/{action}", abortable(chat_action), methods=["POST"]),
-        *Live.routes, *Web.routes, *Data.routes, *Media.routes, *Ap.routes, *Cli.routes, *Talks.routes, *Welcome.routes, *AL.routes(), Route("/v1/models", list_models),
+        *Live.routes, *Web.routes, *Data.routes, *Media.routes, *Ap.routes, *Cli.routes, *Talks.routes, *Welcome.routes, *Store.routes, *AL.routes(), Route("/v1/models", list_models),
         *Tk.routes,
         Route("/v1/{path:path}", Live.keepable(abortable(proxy)), methods=["GET", "POST"]),
         Mount("/static", Static(directory=ROOT / "web")),
