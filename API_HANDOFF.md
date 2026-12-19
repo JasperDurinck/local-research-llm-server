@@ -396,6 +396,7 @@ in `extra_body`: `keep_alive`, `chat_template_kwargs`, `cache_prompt`, `reasonin
 | 401 | `auth` | wrong or missing key |
 | 400 | `exceed_context_size_error` | prompt above 8192 tokens; shorten it |
 | 403 | `not_available` | files, pictures or speech: switched off, not allowed for you, or no model here can do it |
+| 403 | `terms` | the rules of this server were not accepted yet: open its page in the browser once |
 | 409 | `model_busy` | no RAM to load this model next to busy or kept models; retry later or use a loaded model |
 | 503 | `model_start_failed` | load failed or timed out (6 min); the message says why, e.g. not enough free RAM |
 | 503 | `server is shutting down` (in a stream) | someone unloaded the model mid-request; retry |

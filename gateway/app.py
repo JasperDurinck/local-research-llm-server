@@ -21,6 +21,7 @@ from pathlib import Path
 
 import httpx
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
 from starlette.responses import JSONResponse, Response, StreamingResponse, FileResponse, RedirectResponse
 from starlette.routing import Route, Mount
 from starlette.staticfiles import StaticFiles
@@ -2003,6 +2004,7 @@ import projects as P                     # these need the functions above
 import live as Live                      # answers that go on when the page is left
 import admin as Adm
 import adminlog as AL                    # what admins changed
+import welcome as Welcome                 # rules at the first use, the tour
 import talks as Talks                     # messages between people
 import cli as Cli                       # commands that people paste
 import approve as Ap                     # asking before the model uses a tool
@@ -2021,6 +2023,7 @@ import datainfo as Data                  # what is stored and where, for users
 import fake
 
 app = Starlette(
+    middleware=[Middleware(Welcome.Gate)],
     routes=[
         Route("/", page), Route("/healthz", healthz), Route("/stats", stats),
         Route("/admin/state", admin_state), Route("/admin/models", admin_models, methods=["GET"]),
@@ -2032,7 +2035,7 @@ app = Starlette(
         Route("/v1/chats", chats, methods=["GET", "POST"]),
         Route("/v1/chats/{cid}", chat_item, methods=["GET", "PATCH", "DELETE"]),
         Route("/v1/chats/{cid}/{action}", abortable(chat_action), methods=["POST"]),
-        *Live.routes, *Web.routes, *Data.routes, *Media.routes, *Ap.routes, *Cli.routes, *Talks.routes, *AL.routes(), Route("/v1/models", list_models),
+        *Live.routes, *Web.routes, *Data.routes, *Media.routes, *Ap.routes, *Cli.routes, *Talks.routes, *Welcome.routes, *AL.routes(), Route("/v1/models", list_models),
         *Tk.routes,
         Route("/v1/{path:path}", Live.keepable(abortable(proxy)), methods=["GET", "POST"]),
         Mount("/static", Static(directory=ROOT / "web")),

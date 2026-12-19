@@ -24,6 +24,9 @@ passwords, keys or secrets in a call (write `"env:NAME"` and say that NAME goes 
 | `PUT /admin/settings {"agent_can": {"memory": true, "notes": true, "share": true, "keys": true}}` | what agents can do: remember people, keep notes for everyone, invite colleagues, have keys for programs |
 | `PUT /admin/settings {"cli": {"enabled": true, "areas": ["look", "agents", "memory", "tools", "projects", "tasks", "account"], "context": true, "source": ""}}` | the page Command line for people who are not admins: on or off, what can be done there, whether the text to copy may hold what they have, and the public address of the code. Per group: tier field `cli`, `[]` = no such page |
 | `PUT /admin/settings {"talks": {"enabled": true, "groups": true, "keep_days": 0}}` | messages between people: on or off, group conversations, how long they are kept (0 = until people delete them). Per group of accounts: tier field `talks`: `false`. An admin cannot read them |
+| `PUT /admin/settings {"terms": {"enabled": true, "title": "", "text": "", "programs": false}}` | rules that people agree to before they can use the server; empty = the standard text; lines with `-` become a list; `programs`: also stop API keys of people who did not agree; `"again": true`: ask everyone again |
+| `GET /admin/terms` | who agreed, when, to which text |
+| `PUT /admin/settings {"tour": true}` | offer the tour to new people |
 | `PUT /admin/settings {"tool_approval": "first"}` | ask people in the chat before a tool is used: `first` (tools that send or change something), `changes` (only those that can change something), `off` |
 | `PUT /admin/settings {"tool_max_s": 600}` | the longest time limit a tool may have, 5 to 3600 seconds |
 | `GET /admin/log?limit=200&q=text` | what admins changed, newest first; kept for `admin_log_days` |
