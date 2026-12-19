@@ -113,10 +113,14 @@ Secrets are never in that file. They live in `.env` (copy `.env.example`), and s
 
 ## Configuring without the page, or with help from an AI assistant
 
-- **Console** (Settings, Console): paste admin calls or `curl` commands, check them, run them. The present setup is saved before anything changes.
+- **Command line** (in the menu): for people who do not want to go through all settings. "Copy the guide" gives one text for an AI assistant of your choice, for example one in
+  the browser: how to write commands, what you may do, and what you have now. Say what you want, paste the whole answer back, and see in plain words what each command would do and what changes
+  from what to what. Then run it, and undo it if you like. Commands run with your own rights, never more.
+- **An admin decides** who else has this page and what can be done there (Settings, Command line, and per group under Groups; off at first). Keys, passwords and chats are never possible there.
+  For admins the page also has the admin calls, and the present setup is saved before anything changes.
+- **An assistant that can read web pages** can start at [llms.txt](llms.txt): [docs/CLI.md](docs/CLI.md) for users, [ADMIN_API.md](ADMIN_API.md) for admins.
 - **Terminal:** `client/llmctl.py`, one file without dependencies: `llmctl.py status`, `run calls.txt`, `config save night`, `config restore night`.
-- **Where no outside agent may run:** "Copy guide and setup" in the console gives a text for an assistant elsewhere, without secrets or names. Paste its answer
-  back into the console. The guide itself is [ADMIN_API.md](ADMIN_API.md).
+- **Where no outside agent may run**, this is the way to use one anyway: it never touches the system, it only sees the text that you copy. You can read that text first.
 
 ## How it works
 
@@ -140,6 +144,7 @@ programs, browser -> gateway (Python, one process) -> one llama-server per loade
 | `gateway/scheduler.py`, `resources.py`, `bookings.py` | the queue; pausing, memory and copies; bookings |
 | `gateway/auth.py`, `accounts.py` | sign-in, sessions, keys, sign-on; the database |
 | `gateway/media.py`, `extract.py` | files, pictures and speech; reading PDF and Word in a separate process |
+| `gateway/cli.py`, `commands.py` | commands that people paste: the list, the guide, checking, running, undo |
 | `gateway/webchats.py`, `live.py` | chats of the page: sharing, archive; answers that go on when the page is left |
 | `gateway/admin.py`, `config.py`, `hub.py`, `manifest.py` | administration, settings, downloads, setup file |
 | `gateway/policy.py`, `checks.py` | groups and limits; connection point for own checks |

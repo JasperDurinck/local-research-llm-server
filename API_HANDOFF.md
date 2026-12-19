@@ -208,6 +208,11 @@ the cache. A summary loses detail, and a small model can mix up what is left: ke
 Send PDF, Word, text files and pictures with a question, turn speech into text and text into speech, as far as the admin switched it on (`GET /v1/me`, `media`):
 `GET /v1/help/media`, or [docs/MEDIA.md](docs/MEDIA.md).
 
+## Commands for people, written by an assistant
+
+On the page Command line people paste commands that an AI assistant wrote for them: `GET /v1/help/cli`, or [docs/CLI.md](docs/CLI.md). `client/llmctl.py run FILE` does the same
+in a terminal with an API key; `$id` stands for the id of the last thing that was made. `llmctl.py help` prints the guide with what your account has.
+
 ## Testing without a model
 
 `"model": "fake"` goes through sign-in, limits, queue and log like a real one, but answers at once and always the same.

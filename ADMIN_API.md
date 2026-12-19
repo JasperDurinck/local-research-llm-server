@@ -8,7 +8,7 @@ GET /admin/state
 PUT /admin/machine {"THREADS": 4, "JOB_HOURS": "22-6"}
 ```
 
-Paste them in the app under Settings, Console, or run `python client/llmctl.py run calls.txt`. Simple `curl` commands work too. Calls run from top to
+Paste them in the app on the page Command line, or run `python client/llmctl.py run calls.txt`. Simple `curl` commands work too. Calls run from top to
 bottom and stop at the first error. Before anything is changed, the present setup is saved, so it can be restored.
 
 Rules for an assistant: use only calls from this list, change only what was asked, start with a GET when the present value matters, never put
@@ -22,6 +22,7 @@ passwords, keys or secrets in a call (write `"env:NAME"` and say that NAME goes 
 | `PUT /admin/machine {KEY: value}` | change some of them; `null` = back to the default |
 | `GET /admin/settings` / `PUT` | `site_name`, `site_text` (what the page calls itself; empty = the default); `chat_prompt`, `chat_tools` (instruction at the start of every chat on the page; tools `auto` or empty = off); `show_data`, `data_text`, `data_short` (the page "Your data": where data is stored and what may be entered); access: `allowed_models`, `registration` (`closed`, `approve`, `open`), `auto_approve_domains` (only for addresses confirmed by single sign-on), `tiers`, `default_tier`, `agents`, `checks`, `bookings`, `max_requests`, `tokens_per_day`, `max_queued_jobs`, `max_keep_alive_min`, `log_days`, `log_content`, `show_load` (may others see how busy the machine is), `tool_hosts`, `guard`, `guard_admins`, `sso` |
 | `PUT /admin/settings {"agent_can": {"memory": true, "notes": true, "share": true, "keys": true}}` | what agents can do: remember people, keep notes for everyone, invite colleagues, have keys for programs |
+| `PUT /admin/settings {"cli": {"enabled": true, "areas": ["look", "agents", "memory", "tools", "projects", "tasks", "account"], "context": true, "source": ""}}` | the page Command line for people who are not admins: on or off, what can be done there, whether the text to copy may hold what they have, and the public address of the code. Per group: tier field `cli`, `[]` = no such page |
 | `PUT /admin/settings {"tool_approval": "first"}` | ask people in the chat before a tool is used: `first` (tools that send or change something), `changes` (only those that can change something), `off` |
 | `PUT /admin/settings {"tool_max_s": 600}` | the longest time limit a tool may have, 5 to 3600 seconds |
 | `GET /admin/log?limit=200&q=text` | what admins changed, newest first; kept for `admin_log_days` |

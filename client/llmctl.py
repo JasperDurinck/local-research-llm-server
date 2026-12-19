@@ -5,7 +5,7 @@
   llmctl.py get /admin/machine                    any call: get, post, put, patch, delete PATH [JSON]
   llmctl.py run calls.txt [--check] [--yes]       run a file with calls ("-" = standard input); --check only lists them
   llmctl.py config list | save NAME | show NAME | check NAME | restore NAME | delete NAME
-  llmctl.py help                                  the admin guide, also to give to an AI assistant
+  llmctl.py help                                  the guide, also to give to an AI assistant: for admins, or what your account can do
 
 Server: LLM_URL (default http://127.0.0.1:8080). Key: LLM_KEY, or the file named in LLM_KEYFILE, or ~/.config/local-llm/key.
 """
@@ -19,10 +19,12 @@ METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
 def parse(text):
     """Calls in a text: [(method, path, body)]. Raises ValueError with the line number."""
     calls, lines, i = [], text.replace("\r", "").split("\n"), 0
+    fenced, inside = any(x.strip().startswith("```") for x in lines), False      # an answer with a code block: the words around it are no calls
     while i < len(lines):
         line, start = lines[i].strip(), i + 1
         i += 1
-        if not line or line.startswith(("#", "```")):
+        inside ^= line.startswith("```")
+        if not line or line.startswith(("#", "```")) or fenced and not inside and not re.match(r"(\$ )?(curl |(GET|POST|PUT|PATCH|DELETE|get|post|put|patch|delete) /)", line):
             continue
         line = re.sub(r"^\$ ", "", line)
         if line.startswith("curl "):
@@ -129,12 +131,19 @@ def run(args):
     if changes:
         if "--yes" not in args and (args[0] == "-" or input(f"Run {len(calls)} calls, {changes} of them change something? [y/N] ").lower() != "y"):
             sys.exit("nothing was run" + (" (add --yes when reading from standard input)" if args[0] == "-" else ""))
-        s, r = call("POST", "/admin/configs", {"auto": True, "note": "before llmctl run"})
-        if s >= 400:
-            show(s, r)
-        print(f"saved the present setup as {r['name']}")
+        if any(p.startswith("/admin") for _, p, _ in calls):
+            s, r = call("POST", "/admin/configs", {"auto": True, "note": "before llmctl run"})
+            if s >= 400:
+                show(s, r)
+            print(f"saved the present setup as {r['name']}")
+    last = None                                      # $id: the id of the last agent or project that was made
     for i, (m, p, b) in enumerate(calls, 1):
+        if "$id" in json.dumps([p, b]):
+            if last is None:
+                sys.exit(f"call {i}: $id, but nothing was made before")
+            p, b = json.loads(json.dumps([p, b]).replace("$id", str(last)))
         s, r = call(m, p, b)
+        last = r["id"] if s < 400 and m == "POST" and re.fullmatch(r"/\w+/\w+", p) and isinstance(r, dict) and r.get("id") else last
         print(f"\n--- {i}: {m} {p}: {s}")
         if s >= 400:
             print(f"stopped; {len(calls) - i} calls were not run", file=sys.stderr)
@@ -149,7 +158,8 @@ def main(a):
     if a[0] == "run" and len(a) > 1:
         return run(a[1:])
     if a[0] == "help":
-        return show(*call("GET", "/admin/help"))
+        s, t = call("GET", "/admin/help")
+        return show(*(call("GET", "/v1/cli/guide") if s == 403 else (s, t)))
     if a[0] == "status":
         s, d = call("GET", "/admin/state")
         if s >= 400:

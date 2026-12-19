@@ -49,7 +49,7 @@ const LLM={me:null,
   let r;try{r=await fetch('/v1/me',{headers:LLM.headers()})}catch(e){document.body.textContent='The server is not reachable.';throw e}
   if(!r.ok){location.href='/login?next='+encodeURIComponent(location.pathname+location.hash);return new Promise(()=>{})}
   const me=LLM.me=await r.json(),admin=me.role==='admin';
-  const nav=[['/','Home'],['/chat','Chat'],['/agents','Agents'],['/tools','Tools'],['/projects','Projects'],...(me.bookings&&me.bookings!=='no'?[['/bookings','Bookings']]:[]),['/models','Models'],['/usage','Usage'],...(me.load?[['/status','Status']]:[]),['/api','API'],['/settings','Settings']];
+  const nav=[['/','Home'],['/chat','Chat'],['/agents','Agents'],['/tools','Tools'],['/projects','Projects'],...(me.bookings&&me.bookings!=='no'?[['/bookings','Bookings']]:[]),['/models','Models'],['/usage','Usage'],...(me.load?[['/status','Status']]:[]),['/api','API'],...(me.cli?[['/console','Command line']]:[]),['/settings','Settings']];
   const menu=h('div',{class:'menu',hidden:true,id:'whomenu'},h('a',{href:'/settings#account'},'Account and API keys'),(me.data||admin)&&h('a',{href:'/data'},'Your data'),admin&&h('button',{onclick:()=>LLM.view(true)},'View as a normal user'),h('button',{onclick:LLM.signOut},'Sign out'));
   const side=h('aside',{id:'side'},h('a',{class:'brand',href:'/'},mascot(24),h('span',null,SITE)),nav.map(([u,t])=>h('a',{class:'nav'+(u===active?' on':''),href:u},t)),h('div',{id:'extra'}),
    me.load&&h('a',{id:'load',href:'/status',title:'How busy the machine is'}),h('div',{id:'who'},menu,h('button',{class:'plain',onclick:e=>{e.stopPropagation();menu.hidden=!menu.hidden;menu.style.bottom='44px'}},me.name+(admin?' · admin':''))));

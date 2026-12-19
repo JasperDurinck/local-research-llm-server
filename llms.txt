@@ -1,0 +1,23 @@
+# local-research-llm-server
+
+> A server for language models on your own machine, for a research group: a web page and an OpenAI-compatible API, with accounts, agents, tools, files, projects and limits. Research software, not approved for clinical use.
+
+If you help someone who uses or manages this server, you usually cannot reach it. Write commands; the person pastes your answer on its page "Command line", sees what each one does, and runs it.
+
+## For someone who uses it
+
+- [docs/CLI.md](docs/CLI.md): how to write the commands, and all of them. Start here. Ask the person for the text behind the button "Copy the guide": it says what they have and may do.
+- [docs/AGENTS.md](docs/AGENTS.md): agents, their memory, notes and sharing
+- [docs/TOOLS.md](docs/TOOLS.md): offering own programs as tools
+- [docs/TASKS.md](docs/TASKS.md): the same question for many inputs
+- [docs/MEDIA.md](docs/MEDIA.md): files, pictures and speech
+
+## For an admin
+
+- [ADMIN_API.md](ADMIN_API.md): all admin commands
+- [README.md](README.md): what it is, installing, security, daily use
+- [docs/cluster.md](docs/cluster.md): sharing a machine, graphics cards, Slurm
+
+## For a program
+
+- [API_HANDOFF.md](API_HANDOFF.md): the complete API

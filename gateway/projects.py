@@ -467,7 +467,7 @@ async def job(request):
     return JSONResponse(d) if d else G._err(404, f"no job {jid!r}", "not_found")
 
 
-GUIDES = {"": "API_HANDOFF.md", "tasks": "docs/TASKS.md", "tools": "docs/TOOLS.md", "agents": "docs/AGENTS.md", "media": "docs/MEDIA.md"}
+GUIDES = {"": "API_HANDOFF.md", "tasks": "docs/TASKS.md", "tools": "docs/TOOLS.md", "agents": "docs/AGENTS.md", "media": "docs/MEDIA.md", "cli": "docs/CLI.md"}
 
 
 async def help_(request):
