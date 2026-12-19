@@ -26,6 +26,7 @@ def facts(acc):
         {"what": "Files you add to a chat: the text of documents, and pictures", "long": "with the chat; at most a day if they are in no chat", "who": "you, and the people you share the chat with"},
         {"what": "Projects: files, results and instructions", "long": "until they are deleted; a file keeps its last 20 versions", "who": "the members of the project"},
         {"what": "Agents: instructions, notes and people", "long": "until they are deleted; a list of which tools were used, by whom and when, as long as the request log", "who": "the people of the agent; the list of used tools: its owner"},
+        *([{"what": "Messages to other people", "long": f"{d} days" if (d := s["talks"]["keep_days"]) else "until they are deleted", "who": "the people in the conversation"}] if s["talks"]["enabled"] else []),
         {"what": "What an agent remembers about you", "long": "until you delete it, or leave the agent; when it is full the oldest goes", "who": "only you"},
         {"what": "Answers that nobody came back for", "long": f"up to {live.KEEP_DAYS} days", "who": me_only},
         {"what": "Background jobs and batches: inputs and answers", "long": f"{JOB_DAYS} days after they finish", "who": me_only},

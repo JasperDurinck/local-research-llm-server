@@ -208,6 +208,22 @@ the cache. A summary loses detail, and a small model can mix up what is left: ke
 Send PDF, Word, text files and pictures with a question, turn speech into text and text into speech, as far as the admin switched it on (`GET /v1/me`, `media`):
 `GET /v1/help/media`, or [docs/MEDIA.md](docs/MEDIA.md).
 
+## Messages between people
+
+If the admin switched it on (`GET /v1/me`, `talks`). No model is involved.
+
+| call | |
+|---|---|
+| `GET /v1/talks`, `GET /v1/talks?count=1` | my conversations; only how much is unread |
+| `POST /v1/talks {"people": ["bob"]}` | one to one; with `"name"` and more people a group |
+| `GET /v1/talks/{id}?before=N`, `POST /v1/talks/{id} {"text"}` | read, at most 100 at a time; write |
+| `PATCH /v1/talks/{id} {"seen": N}`, `DELETE /v1/talks/{id}` | read up to message N; leave |
+| `PATCH {"text"}` / `DELETE /v1/talks/{id}/messages/{N}` | change or erase a message of mine |
+| `PUT` / `DELETE /v1/talks/{id}/people/{account}` | who keeps the group: add, take out. Who is added sees what comes after |
+| `PUT` / `DELETE /v1/talks/blocks/{account}` | block someone; take it back |
+
+Messages are stored in the database of the server, like chats: not encrypted there, and in its backups. The filters for models do not look at them.
+
 ## Commands for people, written by an assistant
 
 On the page Command line people paste commands that an AI assistant wrote for them: `GET /v1/help/cli`, or [docs/CLI.md](docs/CLI.md). `client/llmctl.py run FILE` does the same

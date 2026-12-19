@@ -49,7 +49,7 @@ const LLM={me:null,
   let r;try{r=await fetch('/v1/me',{headers:LLM.headers()})}catch(e){document.body.textContent='The server is not reachable.';throw e}
   if(!r.ok){location.href='/login?next='+encodeURIComponent(location.pathname+location.hash);return new Promise(()=>{})}
   const me=LLM.me=await r.json(),admin=me.role==='admin';
-  const nav=[['/','Home'],['/chat','Chat'],['/agents','Agents'],['/projects','Projects'],['/settings','Settings']],rest=[['/tools','Tools'],...(me.bookings&&me.bookings!=='no'?[['/bookings','Bookings']]:[]),['/models','Models'],['/usage','Usage'],...(me.load?[['/status','Status']]:[]),['/api','API'],...(me.cli?[['/console','Command line']]:[])];
+  const nav=[['/','Home'],['/chat','Chat'],...(me.talks?[['/messages','Messages']]:[]),['/agents','Agents'],['/projects','Projects'],['/settings','Settings']],rest=[['/tools','Tools'],...(me.bookings&&me.bookings!=='no'?[['/bookings','Bookings']]:[]),['/models','Models'],['/usage','Usage'],...(me.load?[['/status','Status']]:[]),['/api','API'],...(me.cli?[['/console','Command line']]:[])];
   // the rest is folded; it opens by itself on one of its pages, and stays as it was left
   const link=([u,t])=>h('a',{class:'nav'+(u===active?' on':''),href:u},t),more=h('details',{class:'more',open:rest.some(([u])=>u===active)||localStorage.getItem('llm_more')==='1'},h('summary',{class:'nav',onclick:()=>localStorage.setItem('llm_more',more.open?'0':'1')},'More'),rest.map(link));
   const menu=h('div',{class:'menu',hidden:true,id:'whomenu'},h('a',{href:'/settings#account'},'Account and API keys'),(me.data||admin)&&h('a',{href:'/data'},'Your data'),admin&&h('button',{onclick:()=>LLM.view(true)},'View as a normal user'),h('button',{onclick:LLM.signOut},'Sign out'));
@@ -57,6 +57,8 @@ const LLM={me:null,
    me.load&&h('a',{id:'load',href:'/status',title:'How busy the machine is'}),h('div',{id:'who'},menu,h('button',{class:'plain',onclick:e=>{e.stopPropagation();menu.hidden=!menu.hidden;menu.style.bottom='44px'}},me.name+(admin?' · admin':''))));
   document.addEventListener('click',()=>{menu.hidden=true});
   const main=$('main');if(me.viewing_as_user)main.prepend(h('div',{id:'viewbar'},h('span',null,'You see what a normal user sees, with your own chats and projects.'),h('button',{class:'small',onclick:()=>LLM.view(false)},'Back to admin')));const shell=h('div',{class:'shell'});document.body.prepend(h('button',{id:'burger','aria-label':'Menu',onclick:e=>{e.stopPropagation();side.classList.toggle('open')}},'☰'),shell);shell.append(side,main);main.onclick=()=>side.classList.remove('open');if(me.load)LLM.poll(async()=>{const l=await LLM.get('/v1/load');$('load').replaceChildren(h('i',{class:'dot '+l.state}),loadState(l))},5000);
+  // how many messages are unread, in the menu and in the title of the tab
+  if(me.talks){const title=document.title,a=side.querySelector('a[href="/messages"]');LLM.unread=async()=>{const n=(await LLM.get('/v1/talks?count=1')).unread;a.replaceChildren('Messages',...(n?[h('span',{class:'tag on',style:'margin-left:8px'},n>99?'99+':String(n))]:[]));document.title=(n?`(${n}) `:'')+title};LLM.poll(()=>LLM.unread().then(()=>undefined),15000)}
   return me}};
 // what the server says about a model that is being loaded: {model, percent, elapsed_s, left_s}
 function loadText(l){return 'Loading '+l.model+': '+l.percent+'%'+(l.percent>=99?', almost ready':l.left_s!=null?', about '+dur(Math.max(1,l.left_s))+' left':'')}

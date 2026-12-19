@@ -1942,7 +1942,7 @@ class Static(StaticFiles):
         return r
 
 
-PAGES = {"", "login", "chat", "agents", "tools", "api", "projects", "models", "usage", "status", "settings", "console", "bookings", "data"}
+PAGES = {"", "login", "chat", "agents", "tools", "api", "projects", "models", "usage", "status", "settings", "console", "bookings", "data", "messages"}
 
 
 async def page(request):
@@ -1981,6 +1981,7 @@ async def lifespan(app):
     Web.init()
     Media.init()
     AL.init()
+    Talks.init()
     B.init()
     Tk.init()
     A.jobs_recover()
@@ -2002,6 +2003,7 @@ import projects as P                     # these need the functions above
 import live as Live                      # answers that go on when the page is left
 import admin as Adm
 import adminlog as AL                    # what admins changed
+import talks as Talks                     # messages between people
 import cli as Cli                       # commands that people paste
 import approve as Ap                     # asking before the model uses a tool
 import auth as Auth
@@ -2030,7 +2032,7 @@ app = Starlette(
         Route("/v1/chats", chats, methods=["GET", "POST"]),
         Route("/v1/chats/{cid}", chat_item, methods=["GET", "PATCH", "DELETE"]),
         Route("/v1/chats/{cid}/{action}", abortable(chat_action), methods=["POST"]),
-        *Live.routes, *Web.routes, *Data.routes, *Media.routes, *Ap.routes, *Cli.routes, *AL.routes(), Route("/v1/models", list_models),
+        *Live.routes, *Web.routes, *Data.routes, *Media.routes, *Ap.routes, *Cli.routes, *Talks.routes, *AL.routes(), Route("/v1/models", list_models),
         *Tk.routes,
         Route("/v1/{path:path}", Live.keepable(abortable(proxy)), methods=["GET", "POST"]),
         Mount("/static", Static(directory=ROOT / "web")),

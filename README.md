@@ -74,6 +74,7 @@ Slides that explain it: [docs/slides.pdf](docs/slides.pdf).
 - **Agents:** the model with its own name, instructions, tools, notes and people, and a private memory of each person. Colleagues can use a tool through it without getting its key ([docs/AGENTS.md](docs/AGENTS.md)).
 - **Files and speech:** PDF, Word and text files with a question; pictures, speaking and reading aloud with a model that can. Each is a switch of the admin,
   off at first ([docs/MEDIA.md](docs/MEDIA.md)).
+- **Messages:** people write to each other, one to one or in a group, if an admin switches it on. Only who is in a conversation can read it on the page or through the API.
 - **Web page:** chat, tools, agents, model manager, usage, live status and all settings.
 - **Shared use:** accounts, API keys, single sign-on, fair queue, limits per account, a log of every request.
 - **Context tools:** count, edit, clear, sum up or trim a conversation.
@@ -144,6 +145,7 @@ programs, browser -> gateway (Python, one process) -> one llama-server per loade
 | `gateway/scheduler.py`, `resources.py`, `bookings.py` | the queue; pausing, memory and copies; bookings |
 | `gateway/auth.py`, `accounts.py` | sign-in, sessions, keys, sign-on; the database |
 | `gateway/media.py`, `extract.py` | files, pictures and speech; reading PDF and Word in a separate process |
+| `gateway/talks.py` | messages between people |
 | `gateway/cli.py`, `commands.py` | commands that people paste: the list, the guide, checking, running, undo |
 | `gateway/webchats.py`, `live.py` | chats of the page: sharing, archive; answers that go on when the page is left |
 | `gateway/admin.py`, `config.py`, `hub.py`, `manifest.py` | administration, settings, downloads, setup file |

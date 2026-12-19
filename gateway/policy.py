@@ -14,6 +14,7 @@ FIELDS = {"models": "models it may use", "max_requests": "requests at the same t
           "max_queued_jobs": "unfinished background jobs; 0 = none allowed", "max_keep_alive_min": "longest keep-alive in minutes", "priority": "first, normal or last in the queue",
           "tools": "built-in tools and sets it may use", "bookings": "no, ask (an admin approves) or auto", "own_tools": "may register its own API as tools", "agents": "depth, calls and tokens for agents that call agents",
           "media": "files and speech it may use: documents, images, transcribe, speak; leave out = all that is switched on",
+          "talks": "true or false: may send messages to other people, if that is switched on",
           "cli": "areas of the page Command line; [] = no such page"}
 AGENTS = {"depth": (0, 5), "calls": (0, 100), "tokens": (0, 10_000_000)}
 
@@ -37,6 +38,8 @@ def check_rules(r, models):
         raise ValueError(f"tools must be a list of: {', '.join(T.SETS)}, {', '.join(T.TOOLS)}")
     if "media" in r and not (isinstance(r["media"], list) and all(x in ("documents", "images", "transcribe", "speak") for x in r["media"])):
         raise ValueError("media must be a list of documents, images, transcribe, speak")
+    if "talks" in r and not isinstance(r["talks"], bool):
+        raise ValueError("talks must be true or false")
     if "cli" in r:
         import cli
         cli.check_areas(r["cli"])
@@ -63,14 +66,14 @@ def of(acc):
     s = A.settings()
     if acc["role"] == "admin":
         p = {"models": None, "max_requests": 0, "tokens_per_day": 0, "max_queued_jobs": s["max_queued_jobs"], "max_keep_alive_min": None, "priority": "normal", "tools": None, "bookings": "auto",
-             "own_tools": True, "cli": s["cli"]["areas"], "agents": {**s["agents"], "depth": max(s["agents"]["depth"], 1)}, "tier": None}
+             "own_tools": True, "talks": True, "cli": s["cli"]["areas"], "agents": {**s["agents"], "depth": max(s["agents"]["depth"], 1)}, "tier": None}
         own = {k: v for k, v in (acc.get("limits") or {}).items() if k == "tokens_per_day"}
     else:
         tiers = s["tiers"]
         tier = acc.get("tier") if acc.get("tier") in tiers else s["default_tier"]
         r = tiers.get(tier, {})
         p = {"models": s["allowed_models"], "max_requests": s["max_requests"], "tokens_per_day": s["tokens_per_day"], "max_queued_jobs": s["max_queued_jobs"],
-             "max_keep_alive_min": s["max_keep_alive_min"], "priority": "normal", "tools": None, "bookings": "ask", "own_tools": True, "cli": s["cli"]["areas"], **{k: v for k, v in r.items() if k != "agents"},
+             "max_keep_alive_min": s["max_keep_alive_min"], "priority": "normal", "tools": None, "bookings": "ask", "own_tools": True, "talks": True, "cli": s["cli"]["areas"], **{k: v for k, v in r.items() if k != "agents"},
              "agents": {**s["agents"], **r.get("agents", {})}, "tier": tier}
         own = {k: v for k, v in (acc.get("limits") or {}).items() if k in FIELDS and (v not in (None, []) or k in ("media", "cli") and v == [])}
     p.update(own)

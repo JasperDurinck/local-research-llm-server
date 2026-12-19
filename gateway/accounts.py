@@ -43,6 +43,7 @@ DEFAULT_SETTINGS = {"site_name": "", "site_text": "",      # what the page calls
                     # page Command line for people who are not admins (cli.py): off at first; which areas; may the text for an assistant hold
                     # what they have (agents, tools, projects)? source: public address of the code, for assistants that can read web pages
                     "cli": {"enabled": False, "context": True, "areas": ["look", "agents", "memory", "tools", "projects", "tasks", "account"], "source": ""},
+                    "talks": {"enabled": False, "groups": True, "keep_days": 0},      # messages between people (talks.py): off at first
                     "tool_approval": "first", "tool_max_s": 60,      # ask before the model uses a tool (approve.py); longest time limit of a tool
                     "admin_log_days": 730,      # what admins changed (adminlog.py)
                     "guard": {}, "guard_admins": False,      # filters for every account (guard.py); also for admins?
@@ -201,6 +202,9 @@ def check_settings(j, models):
         if not isinstance(j["agent_can"], dict) or set(j["agent_can"]) - set(now) or not all(isinstance(v, bool) for v in j["agent_can"].values()):
             raise ValueError(f"agent_can takes {', '.join(now)}: true or false")
         j["agent_can"] = {**now, **j["agent_can"]}
+    if "talks" in j:
+        import talks
+        j["talks"] = talks.check_settings(j["talks"])
     if "cli" in j:
         import cli
         j["cli"] = cli.check_settings(j["cli"])

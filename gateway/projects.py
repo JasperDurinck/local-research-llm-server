@@ -399,6 +399,7 @@ async def worker():
                     G.Ag.prune()
                     G.Media.prune()
                     G.AL.prune()
+                    G.Talks.prune()
                 continue
             if not may_run():
                 await asyncio.sleep(5)
