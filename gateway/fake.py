@@ -1,6 +1,6 @@
 """The built-in "fake" model: client/fake_llm.py behind the same HTTP interface as a model server, in this process.
 Accounts, limits, queue and log work as for a real model; answers are instant and always the same."""
-import asyncio, json, sys
+import asyncio, io, json, math, struct, sys, wave
 from pathlib import Path
 
 import httpx
@@ -21,9 +21,24 @@ class _Stream(httpx.AsyncByteStream):
             yield b"data: [DONE]\n\n"
 
 
+def beep(text):
+    """What the fake "says": a soft tone, longer for more words."""
+    o, rate = io.BytesIO(), 16000
+    with wave.open(o, "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate)
+        n = int(rate * min(5, 0.2 + 0.1 * len(text.split())))
+        w.writeframes(b"".join(struct.pack("<h", int(3000 * math.sin(i * 2 * math.pi * 330 / rate))) for i in range(n)))
+    return o.getvalue()
+
+
 class Transport(httpx.AsyncBaseTransport):
     async def handle_async_request(self, request):
         path = request.url.path
+        if path.endswith("/audio/transcriptions"):
+            n = len(await request.aread())
+            return httpx.Response(200, json={"text": f"Fake transcript of a recording of {n // 1000} kB."})
+        if path.endswith("/audio/speech"):
+            return httpx.Response(200, content=beep(str(json.loads(await request.aread()).get("input", ""))), headers={"content-type": "audio/wav"})
         try:
             body = json.loads(await request.aread() or b"{}")
             if path == "/apply-template":

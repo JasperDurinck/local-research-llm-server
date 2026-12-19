@@ -176,7 +176,7 @@ def askable(account):
 
 # ---------- storing ----------
 def mine(account):
-    return [dict(r) for r in db().execute("""SELECT a.id, a.name, a.description, a.icon, a.updated, p.role,
+    return [dict(r) for r in db().execute("""SELECT a.id, a.name, a.description, a.icon, a.model, a.updated, p.role,
         (SELECT account FROM agent_people o WHERE o.agent=a.id AND o.role='owner') AS owner, (SELECT COUNT(*) FROM agent_people x WHERE x.agent=a.id) AS people
         FROM agents a JOIN agent_people p ON p.agent=a.id AND p.account=? ORDER BY a.name COLLATE NOCASE""", (account,))]
 

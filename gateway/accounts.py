@@ -36,6 +36,9 @@ DEFAULT_SETTINGS = {"site_name": "", "site_text": "",      # what the page calls
                     "chat_tools": "auto",
                     "show_data": False, "data_text": "", "data_short": "",      # page "Your data": show it to everyone? The admin's own text, and one line above a new chat
                     "log_days": 90, "log_content": False,      # request log: keep this long; also store prompts and answers?
+                    # files and speech (media.py): four switches, the models for speech ("" = the first that can), and limits
+                    "media": {"documents": False, "images": False, "transcribe": False, "speak": False, "transcribe_model": "", "speak_model": "", "voice": "",
+                              "max_mb": 20, "max_pages": 200},
                     "guard": {}, "guard_admins": False,      # filters for every account (guard.py); also for admins?
                     "sso": {"enabled": False, "label": "", "issuer": "", "client_id": "", "client_secret": "", "public_url": "",
                             "allowed_domains": [], "create_accounts": True}}
@@ -185,6 +188,9 @@ def check_settings(j, models):
             j[k] = j[k].strip()
     if "guard" in j:
         Gd.check(j["guard"])
+    if "media" in j:
+        import media
+        j["media"] = media.check_settings(j["media"])
     if "registration" in j and j["registration"] not in ("closed", "approve", "open"):
         raise ValueError("registration must be closed, approve or open")
     if "auto_approve_domains" in j:

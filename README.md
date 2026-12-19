@@ -59,7 +59,7 @@ itself has no approval of any kind for clinical use.
 **Keep the job of the model narrow.** A small model reads, sorts and phrases well, but is easily wrong in calculations, facts it was not given and long reasoning. Let code or
 a proven model do the numbers, use a fixed output format, let it answer "cannot tell", and have a person check what matters.
 
-**Not for now:** hard open questions, long independent agents, any clinical use or decision about patients, decisions about safety, images and sound (text only), and public access from the internet.
+**Not for now:** hard open questions, long independent agents, any clinical use or decision about patients, decisions about safety, video and making pictures, and public access from the internet.
 
 **With a lot more computing power** the same server can run larger models, and the limits above become wider. That is a later step: it has not been tested on a GPU or a real
 cluster yet, and it would need more than is here now, such as several machines working together.
@@ -72,6 +72,8 @@ Slides that explain it: [docs/slides.pdf](docs/slides.pdf).
 - **Many inputs:** the same instructions for thousands of inputs, with a fixed output format, abstaining and probabilities ([docs/TASKS.md](docs/TASKS.md)).
 - **Own tools:** the model can call your program, in one simple format ([docs/TOOLS.md](docs/TOOLS.md)).
 - **Agents:** the model with its own instructions, tools, notes and people. Colleagues can use a tool through it without getting its key ([docs/AGENTS.md](docs/AGENTS.md)).
+- **Files and speech:** PDF, Word and text files with a question; pictures, speaking and reading aloud with a model that can. Each is a switch of the admin,
+  off at first ([docs/MEDIA.md](docs/MEDIA.md)).
 - **Web page:** chat, tools, agents, model manager, usage, live status and all settings.
 - **Shared use:** accounts, API keys, single sign-on, fair queue, limits per account, a log of every request.
 - **Context tools:** count, edit, clear, sum up or trim a conversation.
@@ -137,6 +139,7 @@ programs, browser -> gateway (Python, one process) -> one llama-server per loade
 | `gateway/tasks.py` | the same question for many inputs, batches, reading the shared part once |
 | `gateway/scheduler.py`, `resources.py`, `bookings.py` | the queue; pausing, memory and copies; bookings |
 | `gateway/auth.py`, `accounts.py` | sign-in, sessions, keys, sign-on; the database |
+| `gateway/media.py`, `extract.py` | files, pictures and speech; reading PDF and Word in a separate process |
 | `gateway/webchats.py`, `live.py` | chats of the page: sharing, archive; answers that go on when the page is left |
 | `gateway/admin.py`, `config.py`, `hub.py`, `manifest.py` | administration, settings, downloads, setup file |
 | `gateway/policy.py`, `checks.py` | groups and limits; connection point for own checks |
@@ -177,6 +180,7 @@ a large one, a model can run in several **copies**. People can be put in **group
   Whoever can read the files on the server can read the database, so protect the machine itself.
 - Keys, passwords and sessions are stored only as hashes. The browser session is a cookie that scripts cannot read.
 - Prompts and answers are not logged unless an admin switches that on; the Usage page then says so to everyone.
+- Files that people add are read in a separate process with limits. Pictures and sound only go to the models on this machine; addresses are never opened.
 - The model can only call addresses that an admin has listed, and tools that change something only when the request names them.
 
 ### Network

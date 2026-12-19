@@ -1,4 +1,5 @@
 cmake==4.5.1
 httpx==0.29.0
+pypdfium2==5.15.2
 starlette==1.10.0
 uvicorn==0.56.0

@@ -21,10 +21,12 @@ passwords, keys or secrets in a call (write `"env:NAME"` and say that NAME goes 
 | `GET /admin/machine` | all machine settings with explanation, present value and whether it was changed |
 | `PUT /admin/machine {KEY: value}` | change some of them; `null` = back to the default |
 | `GET /admin/settings` / `PUT` | `site_name`, `site_text` (what the page calls itself; empty = the default); `chat_prompt`, `chat_tools` (instruction at the start of every chat on the page; tools `auto` or empty = off); `show_data`, `data_text`, `data_short` (the page "Your data": where data is stored and what may be entered); access: `allowed_models`, `registration` (`closed`, `approve`, `open`), `auto_approve_domains` (only for addresses confirmed by single sign-on), `tiers`, `default_tier`, `agents`, `checks`, `bookings`, `max_requests`, `tokens_per_day`, `max_queued_jobs`, `max_keep_alive_min`, `log_days`, `log_content`, `show_load` (may others see how busy the machine is), `tool_hosts`, `guard`, `guard_admins`, `sso` |
+| `GET /admin/media` | files and speech: what is on, what works here, which models could be downloaded for it |
+| `PUT /admin/settings {"media": {"documents": true, "images": false, "transcribe": false, "speak": false}}` | switch them; also `transcribe_model`, `speak_model` (empty = the first that can; `fake` for testing), `voice`, `max_mb`, `max_pages`. Explained in docs/MEDIA.md |
 | `GET /admin/models` | catalogue: on disk, loaded, settings |
-| `POST /admin/models {"name", "repo", "file", "download": true}` | add a GGUF file from Hugging Face and download it |
+| `POST /admin/models {"name", "repo", "file", "mmproj"?, "can"?, "download": true}` | add a GGUF file from Hugging Face and download it; `mmproj`: its second file for pictures or sound, with `can`: `["image"]`, `["transcribe"]` or `["speak"]` |
 | `GET /admin/hub?q=text` or `?repo=owner/name` | search Hugging Face / list the files of a repository |
-| `PATCH /admin/models/{name} {"parallel", "ctx_per_slot", "max_tokens", "copies", "device", "notes", "chat"}` | settings of one model; `null` = default; applies at the next load |
+| `PATCH /admin/models/{name} {"parallel", "ctx_per_slot", "max_tokens", "copies", "device", "notes", "chat", "can"}` | settings of one model; `null` = default; applies at the next load |
 | `POST` / `DELETE /admin/models/{name}/download` | start or resume / stop a download |
 | `DELETE /admin/models/{name}` | delete the model file |
 | `POST /admin/load {"model"}`, `POST /admin/unload {"model"?, "force": false}` | load / unload; `force: true` cuts off running requests |
@@ -45,7 +47,7 @@ passwords, keys or secrets in a call (write `"env:NAME"` and say that NAME goes 
 `guard` example: `{"input": {"email": "redact", "iban": "block"}, "output": {"secret": "redact"}, "words_input": [], "words_output": [], "max_input_chars": 0}`.
 `tiers` example: `{"new": {"tokens_per_day": 20000, "priority": "last", "own_tools": false, "agents": {"depth": 0}}, "member": {}, "trusted": {"priority": "first", "tokens_per_day": 0}}`.
 Fields of a tier: `models`, `max_requests`, `tokens_per_day`, `max_queued_jobs`, `max_keep_alive_min`, `priority` (`first`, `normal`, `last`), `tools` (sets or tools), `own_tools`, `agents`
-(`depth`, `calls`, `tokens`), `bookings` (`no`, `ask`, `auto`). What is left out follows the general settings. An account's `limits` win over its tier; a limit people set for themselves can only be stricter.
+(`depth`, `calls`, `tokens`), `bookings` (`no`, `ask`, `auto`), `media` (a list of `documents`, `images`, `transcribe`, `speak`; less than what is switched on). What is left out follows the general settings. An account's `limits` win over its tier; a limit people set for themselves can only be stricter.
 
 `checks` connects your own classifier: `[{"name": "safety", "url": "http://127.0.0.1:9100/check", "input": true, "output": true, "every": 200, "on_error": "block", "timeout": 5}]`.
 It gets `{"text", "new", "where", "done"}` and answers `{"action": "allow"}`, `{"action": "stop", "reason"}` or `{"action": "replace", "text"}`. Answers are shown only after each check, so

@@ -17,6 +17,8 @@ v=$(toml "$name" ctx_per_slot); [ -n "$v" ] && CTX_PER_SLOT=$v
 MODEL_ARGS=$(toml "$name" extra_args)
 v=$(toml "$name" device); [ -n "$v" ] && DEVICE=$v
 v=$(toml "$name" chat_template); [ -n "$v" ] && MODEL_ARGS="$MODEL_ARGS --chat-template-file $ROOT/$v"
+mm="$ROOT/models/mmproj-$name.gguf"; mm_kb=0    # companion file for pictures or sound; without it the model still does text
+if [ -n "$(toml "$name" mmproj)" ] && [ -f "$mm" ]; then MODEL_ARGS="$MODEL_ARGS --mmproj $mm"; mm_kb=$(( $(stat -c %s "$mm") / 1024 )); fi
 mkdir -p "$ROOT/logs" "$RUNM"
 
 "$ROOT/scripts/stop.sh" "$inst" >/dev/null 2>&1 || true
@@ -25,7 +27,7 @@ port=$(python3 "$ROOT/gateway/config.py" port)
 # RAM check: file size + 2 GB margin (KV cache, buffers) must be available now (other projects use RAM too),
 # and together with the models already loaded it must fit under MEM_CAP_GB (config.env; memguard.sh enforces
 # the total live). The gateway unloads idle models first when they are in the way.
-need_kb=${LLM_NEED_KB:-$(( $(stat -c %s "$gguf") / 1024 + 2*1024*1024 ))}   # the gateway passes the measured need
+need_kb=${LLM_NEED_KB:-$(( $(stat -c %s "$gguf") / 1024 + mm_kb + 2*1024*1024 ))}   # the gateway passes the measured need
 avail_kb=$(awk '/MemAvailable/ {print $2}' /proc/meminfo)
 used_kb=0
 for f in "$RUNM"/*.pid; do [ -f "$f" ] || continue; p=$(pid_of "$(basename "$f" .pid)"); [ -n "$p" ] || continue

@@ -55,7 +55,8 @@ def example(schema, root=None, depth=0):
 
 def _text(m):
     c = m.get("content")
-    return c if isinstance(c, str) else " ".join(p.get("text", "") for p in c or [] if isinstance(p, dict))
+    return c if isinstance(c, str) else " ".join(p.get("text", "") if p.get("type", "text") == "text" else f"[{p['type'].split('_')[0]}, {len(json.dumps(p)) // 1000} kB]"
+                                                 for p in c or [] if isinstance(p, dict))
 
 
 def plan(body, opts=None):

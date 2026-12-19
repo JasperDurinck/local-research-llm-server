@@ -132,9 +132,18 @@ SETTINGS = {
     "JOB_HOURS": (_hours, "Background job hours", "run jobs only between these hours, for example 22-6; empty = always", "now"),
     "JOB_MAX_CPU": (_int(1, 100), "Pause jobs above CPU (%)", "wait while other programs use more than this share of the machine; 100 = never wait", "now"),
 }
+CAN = ("image", "transcribe", "speak")      # what a model can do besides text (media.py)
+
+
+def _can(v):
+    if not isinstance(v, list) or not all(x in CAN for x in v):
+        raise ValueError(f"must be a list with any of {', '.join(CAN)}")
+    return list(dict.fromkeys(v))
+
+
 # fields of a model an admin may change; None = back to the default
 MODEL_FIELDS = {"parallel": _int(1, 64), "ctx_per_slot": _int(512, 1048576), "max_tokens": _int(16, 1048576),
-                "device": _choice("cpu", "gpu"), "copies": _int(1, 64), "notes": str, "chat": bool}
+                "device": _choice("cpu", "gpu"), "copies": _int(1, 64), "notes": str, "chat": bool, "can": _can}
 
 
 def _file(name):
@@ -202,6 +211,11 @@ def models():
     return cat
 
 
+def mmproj_path(name):
+    """The companion file of a model that reads pictures or sound, or that speaks. Many repositories give it the same name, so here it is named after the model."""
+    return ROOT / "models" / f"mmproj-{name}.gguf"
+
+
 def check_model(changes):
     out = {}
     for k, v in changes.items():
@@ -247,6 +261,8 @@ def check_entry(name, e, cat):
     for k, rx in (("repo", r"[\w.-]+/[\w.-]+"), ("file", r"\w[\w.+-]*\.gguf"), ("revision", r"[0-9a-f]{40}"), ("sha256", r"[0-9a-f]{64}")):
         if not re.fullmatch(rx, str(e.get(k, ""))):
             raise ValueError(f"model {name}: {k} is missing or malformed")
+    if e.get("mmproj") and not (re.fullmatch(r"\w[\w.+-]*\.gguf", str(e["mmproj"])) and re.fullmatch(r"[0-9a-f]{64}", str(e.get("mmproj_sha256", "")))):
+        raise ValueError(f"model {name}: mmproj or mmproj_sha256 is malformed")
     if any(m["file"] == e["file"] for m in cat.values()):
         raise ValueError(f"a model with the file {e['file']} exists already")
     check_model({k: v for k, v in e.items() if k in MODEL_FIELDS})

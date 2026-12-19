@@ -93,7 +93,7 @@ def _measured():
 
 def _sig(model):
     m, c = G._all_models().get(model, {}), G._config()
-    return f"{m.get('file')}:{m.get('parallel') or c.get('PARALLEL')}x{m.get('ctx_per_slot') or c.get('CTX_PER_SLOT')}"
+    return f"{m.get('file')}{'+mm' if m.get('mmproj') and C.mmproj_path(model).exists() else ''}:{m.get('parallel') or c.get('PARALLEL')}x{m.get('ctx_per_slot') or c.get('CTX_PER_SLOT')}"
 
 
 def need_bytes(model, size):

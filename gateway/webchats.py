@@ -53,6 +53,7 @@ def follows(me, owner, wid, cid):
 
 
 def _forget(owner, wid):
+    G.Media.forget_chat(owner, wid)
     for t in ("chat_people", "chat_archive"):
         db().execute(f"DELETE FROM {t} WHERE owner=? AND chat=?", (owner, wid))
     db().execute("DELETE FROM shared_chats WHERE account=? AND chat=?", (owner, wid))
@@ -65,6 +66,7 @@ def forget_account(name):
         c, heir = A.item_get(name, "webchat", wid), ps[0]
         if c and A.item_get(heir, "webchat", wid) is None:
             A.item_put(heir, "webchat", wid, c)
+            G.Media.move_chat(name, wid, heir)
             for p in ps[1:]:
                 db().execute("INSERT OR IGNORE INTO chat_people(owner, chat, account) VALUES(?,?,?)", (heir, wid, p))
             db().execute("UPDATE OR IGNORE chat_archive SET owner=? WHERE owner=? AND chat=?", (heir, name, wid))

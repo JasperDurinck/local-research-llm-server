@@ -3,6 +3,8 @@
 # Optional per-model serving settings, overriding config.env: parallel (slots), ctx_per_slot (tokens),
 # extra_args (llama-server flags), max_tokens (chat page default), chat_template (path under the repo; overrides the GGUF's template). UI hints: chat = false hides the model from the chat page selector;
 # reasoning = "toggle" (default: thinking on/off) | "effort" (low/medium/high) | "always" (always thinks in chat) | "none".
+# can = what it does besides text: "image" (looks at pictures), "transcribe" (speech to text), "speak" (text to speech). Such a model has a
+# companion file in the same repository: mmproj, mmproj_sha256, mmproj_gb. Here it is stored as models/mmproj-<name>.gguf; without it the model only does text.
 # think_off_ban = token(s) the gateway bans (logit_bias) when thinking is off, for models that think regardless.
 
 ["qwen3.5-0.8b"]
@@ -12,6 +14,10 @@ revision = "6ab461498e2023f6e3c1baea90a8f0fe38ab64d0"
 sha256 = "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517"
 size_gb = 0.53
 params = "0.8B dense"
+can = ["image"]
+mmproj = "mmproj-F16.gguf"
+mmproj_sha256 = "56e4c6cfe73b0c82e3e82bc518d7591997e61d81f723fc41a586f4fa69ea2453"
+mmproj_gb = 0.2
 licence = "apache-2.0"
 ctx = 8192
 notes = "draft model / speed probe"
@@ -25,6 +31,10 @@ revision = "f6d5376be1edb4d416d56da11e5397a961aca8ae"
 sha256 = "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223"
 size_gb = 1.28
 params = "2B dense"
+can = ["image"]
+mmproj = "mmproj-F16.gguf"
+mmproj_sha256 = "7035e9cb8d7c6a9681d07eef9a364783e86ea4cd73faab2eabb4f43a101830c7"
+mmproj_gb = 0.67
 licence = "apache-2.0"
 ctx = 8192
 notes = "hybrid thinking (enable_thinking)"
@@ -37,6 +47,10 @@ revision = "e87f176479d0855a907a41277aca2f8ee7a09523"
 sha256 = "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"
 size_gb = 2.74
 params = "4B dense"
+can = ["image"]
+mmproj = "mmproj-F16.gguf"
+mmproj_sha256 = "cd88edcf8d031894960bb0c9c5b9b7e1fea6ebee02b9f7ce925a00d12891f864"
+mmproj_gb = 0.67
 licence = "apache-2.0"
 ctx = 8192
 notes = "hybrid thinking (enable_thinking)"
@@ -49,6 +63,10 @@ revision = "3885219b6810b007914f3a7950a8d1b469d598a5"
 sha256 = "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8"
 size_gb = 5.68
 params = "9B dense"
+can = ["image"]
+mmproj = "mmproj-F16.gguf"
+mmproj_sha256 = "f70dc3509053962b0d0d3ee8a7eacebf5d60aa560cad78254ae8698516ae029f"
+mmproj_gb = 0.92
 licence = "apache-2.0"
 ctx = 8192
 notes = "hybrid thinking (enable_thinking)"
@@ -160,3 +178,37 @@ params = "26B MoE, ~4B active"
 licence = "apache-2.0"
 ctx = 8192
 notes = "hybrid thinking; 13.6 GB file"
+
+["qwen3-asr-0.6b"]
+repo = "ggml-org/Qwen3-ASR-0.6B-GGUF"
+file = "Qwen3-ASR-0.6B-Q8_0.gguf"
+revision = "b98bf4381df3b400b929dcaff0dc83b6dafe221b"
+sha256 = "05c9e10cecb37f6fc0cac0e786195dba82f12c15021f0b8a09473dbf3b6f090d"
+size_gb = 0.80
+params = "0.6B"
+can = ["transcribe"]
+mmproj = "mmproj-Qwen3-ASR-0.6B-Q8_0.gguf"
+mmproj_sha256 = "3b5e371a03e7d14bc1b5a66f38ff3c5eec3a99b3f96deb72b3814da9adafb16d"
+mmproj_gb = 0.21
+licence = "apache-2.0"
+notes = "speech to text"
+chat = false
+parallel = 1
+ctx_per_slot = 8192
+
+["kokoro-82m"]
+repo = "ggml-org/Kokoro-82M-GGUF"
+file = "Kokoro-82M-F32.gguf"
+revision = "ed4a98eab16351c7d803ff011e88267a5b036666"
+sha256 = "be19298184f1a2577eb20e4689f1e2b315cbf474c39e113f192991fef3c85c6e"
+size_gb = 0.06
+params = "82M"
+can = ["speak"]
+mmproj = "mmproj-Kokoro-82M-F16.gguf"
+mmproj_sha256 = "071d20f53b7c5d64b08a24bff5dfb77c2ea0df843a7c6c2356998a735ec6929d"
+mmproj_gb = 0.21
+licence = "apache-2.0"
+notes = "text to speech, English only"
+chat = false
+parallel = 1
+ctx_per_slot = 2048

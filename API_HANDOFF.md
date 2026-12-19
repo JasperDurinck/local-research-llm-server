@@ -203,6 +203,11 @@ the cache. A summary loses detail, and a small model can mix up what is left: ke
 - While filters apply to you, only chat completions, chats, tasks and jobs can be used, not `/v1/completions` and other raw endpoints.
 - The filters recognise usual formats. They miss names, addresses and anything spelled out or disguised, so they reduce mistakes but are no guarantee.
 
+## Files, pictures and speech
+
+Send PDF, Word, text files and pictures with a question, turn speech into text and text into speech, as far as the admin switched it on (`GET /v1/me`, `media`):
+`GET /v1/help/media`, or [docs/MEDIA.md](docs/MEDIA.md).
+
 ## Testing without a model
 
 `"model": "fake"` goes through sign-in, limits, queue and log like a real one, but answers at once and always the same.
@@ -368,6 +373,7 @@ in `extra_body`: `keep_alive`, `chat_template_kwargs`, `cache_prompt`, `reasonin
 |---|---|---|
 | 401 | `auth` | wrong or missing key |
 | 400 | `exceed_context_size_error` | prompt above 8192 tokens; shorten it |
+| 403 | `not_available` | files, pictures or speech: switched off, not allowed for you, or no model here can do it |
 | 409 | `model_busy` | no RAM to load this model next to busy or kept models; retry later or use a loaded model |
 | 503 | `model_start_failed` | load failed or timed out (6 min); the message says why, e.g. not enough free RAM |
 | 503 | `server is shutting down` (in a stream) | someone unloaded the model mid-request; retry |

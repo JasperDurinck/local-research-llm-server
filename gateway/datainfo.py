@@ -23,6 +23,7 @@ def facts(acc):
     me_only = "you"
     keep = [
         {"what": "Chats", "long": "until you delete them", "who": "you, and the people you share a chat with"},
+        {"what": "Files you add to a chat: the text of documents, and pictures", "long": "with the chat; at most a day if they are in no chat", "who": "you, and the people you share the chat with"},
         {"what": "Projects: files, results and instructions", "long": "until they are deleted; a file keeps its last 20 versions", "who": "the members of the project"},
         {"what": "Agents: instructions, notes and people", "long": "until they are deleted; a list of which tools were used, by whom and when, as long as the request log", "who": "the people of the agent; the list of used tools: its owner"},
         {"what": "Answers that nobody came back for", "long": f"up to {live.KEEP_DAYS} days", "who": me_only},

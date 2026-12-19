@@ -34,17 +34,18 @@ async def search(q):
 
 
 async def files(repo):
-    """The single-file GGUF models of a repository, with size and checksum."""
+    """The single-file GGUF models of a repository, with size and checksum; "companions": files for pictures or sound (mmproj)."""
     if not REPO.match(repo or ""):
         raise ValueError("a repository looks like owner/name")
     d = await _json(f"/api/models/{repo}", blobs="true")
-    out = []
+    out, mm = [], []
     for f in d.get("siblings", []):
         n, lfs = f["rfilename"], f.get("lfs") or {}
-        if FILE.match(n) and lfs.get("sha256") and not re.search(r"-\d{5}-of-\d{5}|mmproj|imatrix", n):
-            out.append({"file": n, "size_gb": round(lfs["size"] / 1e9, 2), "bytes": lfs["size"], "sha256": lfs["sha256"]})
+        if FILE.match(n) and lfs.get("sha256") and not re.search(r"-\d{5}-of-\d{5}|imatrix", n):
+            (mm if "mmproj" in n.lower() else out).append({"file": n, "size_gb": round(lfs["size"] / 1e9, 2), "bytes": lfs["size"], "sha256": lfs["sha256"]})
     card = d.get("cardData") or {}
-    return {"repo": repo, "revision": d["sha"], "licence": str(card.get("license") or "see the model page"), "files": sorted(out, key=lambda x: x["bytes"])}
+    return {"repo": repo, "revision": d["sha"], "licence": str(card.get("license") or "see the model page"), "files": sorted(out, key=lambda x: x["bytes"]),
+            "companions": sorted(mm, key=lambda x: ("f16" not in x["file"].lower(), x["bytes"]))}
 
 
 def disk_gb():
@@ -61,28 +62,55 @@ def check_space(size_gb, part=0):
         raise ValueError("not enough free disk space (5 GB must stay free)")
 
 
-async def add(name, repo, file):
-    """Put a Hugging Face file in the catalogue."""
+async def add(name, repo, file, mmproj=None, can=None):
+    """Put a Hugging Face file in the catalogue. mmproj: its companion file for pictures or sound; can: what the model does with it."""
     info = await files(repo)
     f = next((x for x in info["files"] if x["file"] == file), None)
     if f is None:
         raise ValueError(f"{file} is not a single-file GGUF model in {repo}")
-    C.add_model(name, {"repo": repo, "file": file, "revision": info["revision"], "sha256": f["sha256"], "size_gb": f["size_gb"],
+    more = {}
+    if mmproj:
+        c = next((x for x in info["companions"] if x["file"] == mmproj), None)
+        if c is None:
+            raise ValueError(f"{mmproj} is not a companion file in {repo}")
+        if not can:
+            raise ValueError("say what the model can do with the companion file: image, transcribe or speak")
+        more = {"mmproj": mmproj, "mmproj_sha256": c["sha256"], "mmproj_gb": c["size_gb"]}
+    if can:
+        more["can"] = C.check_model({"can": can})["can"]
+        more["chat"] = "image" in more["can"]               # a model only for speech is not in the list of the chat
+    C.add_model(name, {**more, "repo": repo, "file": file, "revision": info["revision"], "sha256": f["sha256"], "size_gb": f["size_gb"],
                        "params": "", "licence": info["licence"], "notes": "added by an admin", "added": True})
+
+
+def _parts(name, m):
+    """(file in the repository, sha256, path here, GB) of everything that belongs to a model."""
+    return [(m["file"], m["sha256"], MODELS / m["file"], m.get("size_gb", 0))] + (
+        [(m["mmproj"], m["mmproj_sha256"], MODELS / C.mmproj_path(name).name, m.get("mmproj_gb", 0))] if m.get("mmproj") else [])
+
+
+def _part(dst):
+    return dst.with_name(dst.name + ".part")
 
 
 def start(name):
     m = C.models().get(name)
     if m is None:
         raise ValueError(f"unknown model {name!r}")
-    if (MODELS / m["file"]).exists():
+    todo = [x for x in _parts(name, m) if not x[2].exists()]
+    if not todo:
         raise ValueError(f"{name} is already downloaded")
     if downloads.get(name, {}).get("state") == "running":
         raise ValueError(f"{name} is already being downloaded")
-    part = MODELS / (m["file"] + ".part")
-    check_space(m.get("size_gb", 0), part.stat().st_size if part.exists() else 0)
-    d = downloads[name] = {"state": "running", "done": 0, "total": int(m.get("size_gb", 0) * 1e9), "error": None, "started": time.time()}
-    d["task"] = asyncio.create_task(_download(m, part, d))
+    check_space(sum(x[3] for x in todo), sum(p.stat().st_size for x in todo if (p := _part(x[2])).exists()))
+    d = downloads[name] = {"state": "running", "done": 0, "total": int(sum(x[3] for x in todo) * 1e9), "error": None, "started": time.time()}
+
+    async def every():
+        for f, sha, dst, _ in todo:
+            await _download(m, f, sha, dst, d)
+            if d["state"] != "done":
+                break
+    d["task"] = asyncio.create_task(every())
 
 
 def _sha(path):
@@ -93,8 +121,9 @@ def _sha(path):
     return h.hexdigest()
 
 
-async def _download(m, part, d):
-    url = f"{HF}/{m['repo']}/resolve/{m['revision']}/{m['file']}"
+async def _download(m, file, sha, dst, d):
+    url, part = f"{HF}/{m['repo']}/resolve/{m['revision']}/{file}", _part(dst)
+    d["state"] = "running"
     try:
         for attempt in range(5):
             have = part.stat().st_size if part.exists() else 0
@@ -118,10 +147,10 @@ async def _download(m, part, d):
                     raise ValueError("the connection failed five times; start the download again to resume it") from None
                 await asyncio.sleep(2 * (attempt + 1))
         d["state"] = "checking"
-        if await asyncio.to_thread(_sha, part) != m["sha256"]:
+        if await asyncio.to_thread(_sha, part) != sha:
             part.unlink()
             raise ValueError("the checksum is wrong; the file was removed")
-        part.replace(MODELS / m["file"])
+        part.replace(dst)
         d["state"] = "done"
     except asyncio.CancelledError:
         d["state"] = "stopped"
@@ -142,7 +171,7 @@ def delete(name):
     """Remove the model's file (and a partial download). Returns GB freed."""
     m = C.models()[name]
     freed = 0
-    for p in (MODELS / m["file"], MODELS / (m["file"] + ".part")):
+    for p in [y for x in _parts(name, m) for y in (x[2], _part(x[2]))]:
         if p.exists():
             freed += p.stat().st_size
             p.unlink()

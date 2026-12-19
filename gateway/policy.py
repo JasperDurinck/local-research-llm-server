@@ -12,7 +12,8 @@ NAME = re.compile(r"^[a-z][a-z0-9_-]{0,29}$")
 ORDER = {"first": -1, "normal": 0, "last": 1}
 FIELDS = {"models": "models it may use", "max_requests": "requests at the same time", "tokens_per_day": "tokens per day; 0 = no limit",
           "max_queued_jobs": "unfinished background jobs; 0 = none allowed", "max_keep_alive_min": "longest keep-alive in minutes", "priority": "first, normal or last in the queue",
-          "tools": "built-in tools and sets it may use", "bookings": "no, ask (an admin approves) or auto", "own_tools": "may register its own API as tools", "agents": "depth, calls and tokens for agents that call agents"}
+          "tools": "built-in tools and sets it may use", "bookings": "no, ask (an admin approves) or auto", "own_tools": "may register its own API as tools", "agents": "depth, calls and tokens for agents that call agents",
+          "media": "files and speech it may use: documents, images, transcribe, speak; leave out = all that is switched on"}
 AGENTS = {"depth": (0, 5), "calls": (0, 100), "tokens": (0, 10_000_000)}
 
 
@@ -33,6 +34,8 @@ def check_rules(r, models):
         raise ValueError("own_tools must be true or false")
     if "tools" in r and not (isinstance(r["tools"], list) and all(t in T.TOOLS or t in T.SETS for t in r["tools"])):
         raise ValueError(f"tools must be a list of: {', '.join(T.SETS)}, {', '.join(T.TOOLS)}")
+    if "media" in r and not (isinstance(r["media"], list) and all(x in ("documents", "images", "transcribe", "speak") for x in r["media"])):
+        raise ValueError("media must be a list of documents, images, transcribe, speak")
     if "agents" in r:
         a = r["agents"]
         if not isinstance(a, dict) or set(a) - set(AGENTS) or any(isinstance(v, bool) or not isinstance(v, int) or not AGENTS[k][0] <= v <= AGENTS[k][1] for k, v in a.items()):
@@ -65,7 +68,7 @@ def of(acc):
         p = {"models": s["allowed_models"], "max_requests": s["max_requests"], "tokens_per_day": s["tokens_per_day"], "max_queued_jobs": s["max_queued_jobs"],
              "max_keep_alive_min": s["max_keep_alive_min"], "priority": "normal", "tools": None, "bookings": "ask", "own_tools": True, **{k: v for k, v in r.items() if k != "agents"},
              "agents": {**s["agents"], **r.get("agents", {})}, "tier": tier}
-        own = {k: v for k, v in (acc.get("limits") or {}).items() if k in FIELDS and v not in (None, [])}
+        own = {k: v for k, v in (acc.get("limits") or {}).items() if k in FIELDS and (v not in (None, []) or k == "media" and v == [])}
     p.update(own)
     mine = acc.get("self_limit") or 0                       # what people set for themselves can only be stricter
     if mine:

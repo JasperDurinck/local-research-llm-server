@@ -508,10 +508,12 @@ def place(messages, late, extra=None, note=False):
     list (late_tools), but they are in "tools" as usual, so calls are parsed the same way. note: explain tools with the first one."""
     out, i = [], -1
     for m in messages:
-        if m.get("role") == "user" and isinstance(m.get("content"), str):
+        c = m.get("content")
+        if m.get("role") == "user" and isinstance(c, (str, list)):
             i += 1
             if late.get(i):
-                m = {**m, "content": m["content"] + (f"\n\n({NOTE})\nList of tools: " if note else "\n\nList of more tools: ") + json.dumps([schema(n, extra) for n in late[i]], ensure_ascii=False)}
+                add = (f"\n\n({NOTE})\nList of tools: " if note else "\n\nList of more tools: ") + json.dumps([schema(n, extra) for n in late[i]], ensure_ascii=False)
+                m = {**m, "content": c + add if isinstance(c, str) else c + [{"type": "text", "text": add}]}      # a list: a message with pictures
                 note = False
         out.append(m)
     return out

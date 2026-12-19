@@ -16,6 +16,7 @@ async def slow_load(model=None, rid=None):             # qwen3.5-2b takes 3 s to
 G.ensure_loaded = slow_load
 G._models = lambda: {k: v for k, v in G._all_models().items() if k in (MODEL, "qwen3.5-2b", "qwen3.5-4b")} | {G.FAKE: {"file": "", "reasoning": "toggle"}}
 G._load_progress = lambda n: {"model": n, "percent": min(99, int((G.time.time() - G.life["started"]) * 33)), "elapsed_s": 1, "left_s": 2}
+C.mmproj_path = lambda n: Path(__file__) if n == "qwen3.5-2b" else Path("/nonexistent")      # the one that can look at pictures
 if __name__ == "__main__":
     import threading
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "examples"))

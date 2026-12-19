@@ -43,7 +43,7 @@ async def me(request, acc, j):
     s, pol = A.settings(), G.Pol.of(acc)
     a = A.get(acc["name"]) or {}
     return {"name": acc["name"], "role": acc["role"], "email": a.get("email"), "models": G._allowed(acc), "built_in_admin": acc["name"] == "admin", "viewing_as_user": bool(acc.get("viewing")),
-            "has_password": A.has_password(acc["name"]), "prompts_are_logged": s["log_content"], "load": G._sees_load(acc), "chat_prompt": s["chat_prompt"], "chat_tools": s["chat_tools"], "data": {"short": s["data_short"]} if s["show_data"] else None,
+            "has_password": A.has_password(acc["name"]), "prompts_are_logged": s["log_content"], "load": G._sees_load(acc), "chat_prompt": s["chat_prompt"], "chat_tools": s["chat_tools"], "media": G.Media.about(acc), "data": {"short": s["data_short"]} if s["show_data"] else None,
             "tier": pol["tier"] if len(s["tiers"]) > 1 else None, "bookings": pol["bookings"] if s["bookings"]["enabled"] else None, "may": {"tools": pol["tools"], "own_tools": pol["own_tools"], "jobs": pol["max_queued_jobs"] > 0, "agents": pol["agents"], "priority": pol["priority"]},
             "limits": {"max_requests": pol["max_requests"] or None, "tokens_per_day": pol["tokens_per_day"] or None, "own_tokens_per_day": a.get("self_limit") or 0,
                        "tokens_today": A.tokens_today(acc["name"]), "max_keep_alive_min": pol["max_keep_alive_min"]}}
@@ -145,6 +145,7 @@ def _storage():
                 size[kind] += st.st_blocks * 512 if kind == "models" else st.st_size       # downloads may be sparse
     u = shutil.disk_usage(root)
     known = {Path(m["file"]).name: n for n, m in C.models().items() if m.get("file")}
+    known.update({C.mmproj_path(n).name: f"{n} (pictures or sound)" for n, m in C.models().items() if m.get("mmproj")})
     here = [{"file": f.name, "model": known.get(f.name), "gb": round(f.stat().st_blocks * 512 / 1e9, 2)} for f in hub.MODELS.glob("*") if f.is_file()] if hub.MODELS.exists() else []
     return size, u, here
 
@@ -191,6 +192,7 @@ async def account(request, acc, j):
         G.W.forget_account(name)
         G.Ag.forget_account(name)
         G.Tk.forget_account(name)
+        G.Media.forget_account(name)
         A.delete(name)
         shutil.rmtree(G.TASKS / name, ignore_errors=True)
         return {"deleted": name}
@@ -240,8 +242,8 @@ async def machine(request, acc, j):
 
 @handler
 async def models(request, acc, j):
-    """POST {"name", "repo", "file", "download"?: true}: add a Hugging Face model. (GET is /admin/models in app.py.)"""
-    await hub.add(str(j.get("name", "")), str(j.get("repo", "")), str(j.get("file", "")))
+    """POST {"name", "repo", "file", "mmproj"?, "can"?, "download"?: true}: add a Hugging Face model. (GET is /admin/models in app.py.)"""
+    await hub.add(str(j.get("name", "")), str(j.get("repo", "")), str(j.get("file", "")), j.get("mmproj"), j.get("can"))
     if j.get("download", True):
         hub.start(j["name"])
     return {"name": j["name"], **C.models()[j["name"]]}

@@ -74,7 +74,7 @@ def keepable(handler):
     async def wrapped(request):
         cid = request.headers.get("x-client-id") or ""
         if (request.headers.get("x-keep-running") != "1" or request.method != "POST" or request.url.path != "/v1/chat/completions"
-                or not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", cid) or int(request.headers.get("content-length") or 0) > G.MAX_BODY
+                or not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", cid) or int(request.headers.get("content-length") or 0) > G.Media.max_body()
                 or not (acc := G._authorized(request))):
             return await handler(request)
         key, body = (acc["name"], cid), await request.body()

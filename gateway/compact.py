@@ -123,6 +123,7 @@ async def compact(request, acc, j):
     msgs, (keep, method) = j.get("messages"), _args(j)
     if not isinstance(msgs, list) or not msgs or not all(isinstance(m, dict) for m in msgs):
         raise ValueError('"messages" is required')
+    msgs = await G.Media.resolve(acc, msgs, see=False)         # pictures cannot be summed up: only their name stays
     want, e = G._pick(acc, j.get("model"))
     if e:
         return e

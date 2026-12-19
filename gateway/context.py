@@ -43,6 +43,8 @@ def _ctx_limit(model):
 
 
 async def count(acc, model, messages):
+    """Pictures count as a few words here: what they really cost depends on the model."""
+    messages = await G.Media.resolve(acc, messages, see=False)
     t, e = await _backend(acc, model, "/apply-template", {"messages": messages})
     if e:
         return None, e
@@ -57,6 +59,9 @@ async def count(acc, model, messages):
 async def helper(request, acc, j):
     """POST /v1/tokenize {"content"}, /v1/detokenize {"tokens"}, /v1/apply-template {"messages"}: what the model really sees."""
     j = dict(j)
+    if "messages" in j:
+        j["messages"] = await G.Media.resolve(acc, j["messages"], see=False)
+    G.Media.refuse_parts(j)
     r, e = await _backend(acc, j.pop("model", None), TOOLS[request.url.path.rsplit("/", 1)[1]], j)
     return e or r
 

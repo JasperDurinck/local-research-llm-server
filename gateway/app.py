@@ -336,7 +336,8 @@ def _kept(name, now=None):
 
 def _need_bytes(name):
     """RAM a model needs to load: as measured before, else file size + 2 GB (KV cache, buffers)."""
-    return R.need_bytes(name, (ROOT / "models" / _models()[name]["file"]).stat().st_size)
+    mm = C.mmproj_path(name) if _models()[name].get("mmproj") else None
+    return R.need_bytes(name, (ROOT / "models" / _models()[name]["file"]).stat().st_size + (mm.stat().st_size if mm and mm.exists() else 0))
 
 
 def _plan_room(want):
@@ -569,6 +570,7 @@ def _begin(path, stream=False, keep=None, account=None, priority=1, text=None):
     counter += 1
     inflight[counter] = {"start": time.time(), "path": path, "stream": stream, "active": False, "keep_alive": keep,
                          "account": account, "priority": 2 if path == "/v1/jobs" else priority}
+    text = Media.slim(text) if isinstance(text, str) else json.loads(Media.slim(json.dumps(text))) if text and Media.has_images(text) else text      # no pictures in the log
     if text:                                  # the start of a conversation identifies it, to find its copy again
         head = json.dumps(text[:next((i for i, m in enumerate(text) if m.get("role") == "user"), 0) + 1], ensure_ascii=False) if isinstance(text, list) else text[:800] if isinstance(text, str) else repr(text)[:800]
         inflight[counter]["sticky"] = hash((account, head))
@@ -809,10 +811,12 @@ def abortable(handler):
     """Stop the work when the client disconnects before the response starts. Starlette does not do this for
     non-streamed responses, so a script that timed out would leave the model generating for nobody."""
     async def wrapped(request):
-        too_big = _err(413, f"the request is larger than {MAX_BODY // 2**20} MB", "too_large")
-        if int(request.headers.get("content-length") or 0) > MAX_BODY:
+        path = request.url.path
+        cap = Media.max_body() if path == "/v1/chat/completions" else Media.max_bytes() + 2**20 if path.startswith("/v1/audio/") else MAX_BODY
+        too_big = _err(413, f"the request is larger than {cap // 2**20} MB", "too_large")
+        if int(request.headers.get("content-length") or 0) > cap:
             return too_big
-        if len(await request.body()) > MAX_BODY:      # cached by Starlette; afterwards only a disconnect can arrive
+        if len(await request.body()) > cap:      # cached by Starlette; afterwards only a disconnect can arrive
             return too_big
         acc = _authorized(request)
         if acc and not _admin(acc) and request.method == "POST":
@@ -844,8 +848,14 @@ MAX_TOOL_STEPS = 6                       # model turns with tool calls per reque
 agents = {}                              # key -> {"client_id", "account", "cancelled"}: running loops, for cancel()
 
 
+def _typed(m):
+    """What someone typed in a message, without the files; None if the message has no such form."""
+    c = m.get("content")
+    return c if isinstance(c, str) else "\n".join(p["text"] for p in c if isinstance(p, dict) and isinstance(p.get("text"), str)) if isinstance(c, list) else None
+
+
 def _tool_names(spec, messages, acc):
-    texts = [m["content"] for m in messages if m.get("role") == "user" and isinstance(m.get("content"), str)]
+    texts = [x for m in messages if m.get("role") == "user" and (x := _typed(m)) is not None]
     p = Pol.of(acc)
     if spec == "mine":                   # what this person ticked on the page Tools
         spec = P.my_spec(acc)
@@ -921,7 +931,15 @@ async def _agent(acc, path, body, names, want, keep, client_id=None, priority=1,
     names = [n for n in names if n != "ask_agent" or n in extra]
     late = {i: [n for n in l if n in names] for i, l in late.items()}
     body = dict(body)
+    asked = _typed(body["messages"][-1]) if body["messages"][-1].get("role") == "user" else None
     g, out = _guard(acc, body.pop("guard", None)), None
+    try:                                      # files: before the filters, so these see the text of documents
+        body["messages"], want = await Media.prepare(acc, body["messages"], want)
+        if Media.has_images(body["messages"]) and (g and (g["input"] or g["words_input"]) or any(c.get("input", True) for c in A.settings()["checks"])):
+            raise Media.CannotDo("a filter for questions is active here, and it cannot read pictures; so pictures cannot be used")
+    except ValueError as e:
+        yield {"error": json.loads(Media._bad(e).body)["error"]}
+        return
     if g:
         try:
             body["messages"] = Gd.clean_messages(g, body["messages"])
@@ -941,7 +959,7 @@ async def _agent(acc, path, body, names, want, keep, client_id=None, priority=1,
             return
     body = _tool_body(body, names, extra)
     plain, last, had = body["messages"], body["messages"][-1], {}       # had: results of this request by call
-    must = T.must_calculate(last["content"], names) if names and last.get("role") == "user" and isinstance(last.get("content"), str) else None
+    must = T.must_calculate(asked, names) if names and asked and isinstance(last.get("content"), str) else None
     me = {"client_id": client_id[:64] if client_id else None, "account": acc["name"], "cancelled": False}
     agents[id(me)] = me
     total = {"prompt_n": 0, "predicted_n": 0, "prompt_ms": 0.0, "predicted_ms": 0.0}
@@ -1211,8 +1229,18 @@ async def proxy(request):
 
     acc = request.state.acc
     stream, keep, j, use_tools, prio = False, None, None, None, _priority(request)
+    if path.startswith("/v1/audio/"):
+        return _err(404, "only /v1/audio/transcriptions and /v1/audio/speech", "not_found")
     try:
         j = json.loads(body)
+        if not isinstance(j, dict):
+            raise ValueError
+        if path != "/v1/chat/completions":        # these go on as they are: a file in there would pass unchecked, and an address would be opened
+            Media.refuse_parts(j)
+    except ValueError as ex:
+        return _err(400, str(ex) if isinstance(j, dict) and str(ex) else "the body must be a JSON object", "bad_request")
+    body = json.dumps(j).encode()
+    try:
         stream = bool(j.get("stream"))
         if "priority" in j:
             prio = _priority(request, j)
@@ -1243,13 +1271,19 @@ async def proxy(request):
     want, e = _pick(acc, j.get("model") if isinstance(j, dict) else None)
     if e:
         return e
+    guarded = _guard(acc, j.get("guard") if isinstance(j, dict) else None)
+    if path == "/v1/chat/completions" and Media.has_parts(j.get("messages")) and ("fit" in j or not (use_tools or guarded or A.settings()["checks"])):     # else _agent does it
+        try:
+            j["messages"], want = await Media.prepare(acc, j["messages"], want)
+        except ValueError as ex:
+            return Media._bad(ex)
+        body = json.dumps(j).encode()
     if path == "/v1/chat/completions" and isinstance(j, dict) and "fit" in j:
         try:
             await Cmp.fit(acc, j, want)
         except (ValueError, TypeError) as ex:
             return _err(400, str(ex), "bad_request")
         body = json.dumps(j).encode()
-    guarded = _guard(acc, j.get("guard") if isinstance(j, dict) else None)
     if (guarded or A.settings()["checks"]) and path != "/v1/chat/completions":    # no way around the filters
         return _err(403, "filters are active for this account; only /v1/chat/completions, tasks, chats and jobs can be used", "content_filter")
     if (use_tools or guarded or A.settings()["checks"]) and path == "/v1/chat/completions":
@@ -1453,6 +1487,7 @@ async def admin_models(request):
     default = _config().get("MODEL") if _admin(acc) else next((m for m in _allowed(acc) if m != FAKE), None)
     return JSONResponse({"loaded": sorted(loaded), "default": default, "account": acc,
                          "models": [{"name": k, "params": v.get("params"), "size_gb": v.get("size_gb"),
+                                     "can": sorted(Media.can(k) if (ROOT / "models" / v["file"]).exists() else v.get("can") or ()), "companion": bool(v.get("mmproj")) and not C.mmproj_path(k).exists(),
                                      "chat": v.get("chat", True), "reasoning": v.get("reasoning", "toggle"),
                                      "max_tokens": v.get("max_tokens"), "notes": v.get("notes"), "licence": v.get("licence"), "repo": v.get("repo"),
                                      "own": {x: v.get(x) for x in C.MODEL_FIELDS}, "ctx_per_slot": v.get("ctx_per_slot") or int(_cfg_float("CTX_PER_SLOT", 8192)),
@@ -1851,7 +1886,7 @@ async def page(request):
     return Response(text, media_type="text/html", headers={
         "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
         # only our own script files run, nothing is loaded from or sent to other sites, and no site can frame the page
-        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src blob:; "
                                    "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"})
 
 
@@ -1872,6 +1907,7 @@ async def lifespan(app):
     W.init()
     Ag.init()
     Web.init()
+    Media.init()
     B.init()
     Tk.init()
     A.jobs_recover()
@@ -1897,6 +1933,7 @@ import context as Ctx
 import compact as Cmp
 import workspaces as W
 import agents as Ag                     # the model with instructions, tools, notes and people
+import media as Media                     # files and speech
 import webchats as Web                   # conversations of the page: shared, archived
 import hub as H
 import resources as R
@@ -1917,7 +1954,7 @@ app = Starlette(
         Route("/v1/chats", chats, methods=["GET", "POST"]),
         Route("/v1/chats/{cid}", chat_item, methods=["GET", "PATCH", "DELETE"]),
         Route("/v1/chats/{cid}/{action}", abortable(chat_action), methods=["POST"]),
-        *Live.routes, *Web.routes, *Data.routes, Route("/v1/models", list_models),
+        *Live.routes, *Web.routes, *Data.routes, *Media.routes, Route("/v1/models", list_models),
         *Tk.routes,
         Route("/v1/{path:path}", Live.keepable(abortable(proxy)), methods=["GET", "POST"]),
         Mount("/static", Static(directory=ROOT / "web")),
