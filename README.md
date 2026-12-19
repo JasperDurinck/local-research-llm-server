@@ -71,7 +71,7 @@ Slides that explain it: [docs/slides.pdf](docs/slides.pdf).
 - **API:** OpenAI-compatible, plus stored chats, context editing, JSON tasks, tools, profiles and background jobs.
 - **Many inputs:** the same instructions for thousands of inputs, with a fixed output format, abstaining and probabilities ([docs/TASKS.md](docs/TASKS.md)).
 - **Own tools:** the model can call your program, in one simple format ([docs/TOOLS.md](docs/TOOLS.md)).
-- **Agents:** the model with its own instructions, tools, notes and people. Colleagues can use a tool through it without getting its key ([docs/AGENTS.md](docs/AGENTS.md)).
+- **Agents:** the model with its own name, instructions, tools, notes and people, and a private memory of each person. Colleagues can use a tool through it without getting its key ([docs/AGENTS.md](docs/AGENTS.md)).
 - **Files and speech:** PDF, Word and text files with a question; pictures, speaking and reading aloud with a model that can. Each is a switch of the admin,
   off at first ([docs/MEDIA.md](docs/MEDIA.md)).
 - **Web page:** chat, tools, agents, model manager, usage, live status and all settings.

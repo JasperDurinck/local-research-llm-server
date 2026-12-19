@@ -1309,6 +1309,9 @@ async def proxy(request):
         if "priority" in j:
             prio = _priority(request, j)
             body = json.dumps(j).encode()
+        if path == "/v1/chat/completions" and "agent" not in j and not acc.get("only_agent"):
+            for k in ("memory", "memory_until"):
+                j.pop(k, None)
         if path == "/v1/chat/completions" and ("agent" in j or acc.get("only_agent")):
             try:
                 acc = Ag.enter(acc, j)

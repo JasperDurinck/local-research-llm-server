@@ -48,7 +48,7 @@ async def me(request, acc, j):
     s, pol = A.settings(), G.Pol.of(acc)
     a = A.get(acc["name"]) or {}
     return {"name": acc["name"], "role": acc["role"], "email": a.get("email"), "models": G._allowed(acc), "built_in_admin": acc["name"] == "admin", "viewing_as_user": bool(acc.get("viewing")),
-            "has_password": A.has_password(acc["name"]), "prompts_are_logged": s["log_content"], "load": G._sees_load(acc), "chat_prompt": s["chat_prompt"], "chat_tools": s["chat_tools"], "media": G.Media.about(acc), "data": {"short": s["data_short"]} if s["show_data"] else None,
+            "has_password": A.has_password(acc["name"]), "prompts_are_logged": s["log_content"], "load": G._sees_load(acc), "chat_prompt": s["chat_prompt"], "chat_tools": s["chat_tools"], "media": G.Media.about(acc), "agent_can": s["agent_can"], "data": {"short": s["data_short"]} if s["show_data"] else None,
             "tier": pol["tier"] if len(s["tiers"]) > 1 else None, "bookings": pol["bookings"] if s["bookings"]["enabled"] else None, "may": {"tools": pol["tools"], "own_tools": pol["own_tools"], "jobs": pol["max_queued_jobs"] > 0, "agents": pol["agents"], "priority": pol["priority"]},
             "limits": {"max_requests": pol["max_requests"] or None, "tokens_per_day": pol["tokens_per_day"] or None, "own_tokens_per_day": a.get("self_limit") or 0,
                        "tokens_today": A.tokens_today(acc["name"]), "max_keep_alive_min": pol["max_keep_alive_min"]}}

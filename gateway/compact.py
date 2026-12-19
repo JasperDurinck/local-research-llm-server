@@ -107,6 +107,23 @@ async def summarise(acc, model, messages, limit, names=(), cid=None):
     return text, None
 
 
+SAVE = ("The older part of this conversation is about to be removed. Is there something in it that the user said, that will still matter in a later conversation, and that is not in your memory yet? "
+        "Save it now with the tool remember, one call for each thing, at most three. If there is nothing, answer: nothing.")
+
+
+async def save_first(acc, model, messages, limit, cid=None):
+    """Before an agent's conversation is shortened: one chance to remember what matters. Returns ([what was saved], None) or (None, error response)."""
+    if size(messages) >= limit * 0.8:        # too long to read at once: the newest part counts most
+        messages = trim(messages, int(limit * 0.6))
+    r, e = await G._agent_collect(G._agent(acc, "/v1/compact", {"messages": messages + [{"role": "user", "content": SAVE}], "temperature": 0, "max_tokens": 400,
+                                                               "chat_template_kwargs": {"enable_thinking": False}}, ["remember"], model, None, cid))
+    if e:
+        return None, G._err_dict(e)
+    if r["finish_reason"] == "cancelled":
+        return None, G._err(499, "cancelled", "cancelled")
+    return [x["result"]["remembered"] for x in r["tool_runs"] if isinstance(x["result"], dict) and x["result"].get("remembered")], None
+
+
 def _args(j):
     keep = j.get("keep", 2)
     if isinstance(keep, bool) or not isinstance(keep, int) or not 0 <= keep <= 100:
@@ -121,6 +138,13 @@ async def compact(request, acc, j):
     """POST /v1/compact {"messages", "keep"?: 2, "method"?: "summary" | "trim", "max_tokens_after"?, "model"?, "use_tools"?}: a shorter
     list of messages to go on with. Pass the same use_tools as in the conversation, so its cached part is recognised."""
     msgs, (keep, method) = j.get("messages"), _args(j)
+    if j.get("agent"):                       # shortening a chat with an agent: it keeps its instructions, tools and memory
+        e = {k: j[k] for k in ("agent", "messages", "model", "memory", "memory_until") if k in j}
+        try:
+            acc = G.Ag.enter(acc, e)
+        except ValueError as ex:
+            return G._err(400, str(ex), "bad_request")
+        msgs, j = e.get("messages"), {**j, **e}
     if not isinstance(msgs, list) or not msgs or not all(isinstance(m, dict) for m in msgs):
         raise ValueError('"messages" is required')
     msgs = await G.Media.resolve(acc, msgs, see=False)         # pictures cannot be summed up: only their name stays
@@ -138,12 +162,18 @@ async def compact(request, acc, j):
     old, new = sum(turns[:len(turns) - keep], []), sum(turns[len(turns) - keep:], []) if keep else []
     if not old:
         return {"messages": msgs, "removed": 0, "summary": None, "estimated_tokens": {"before": size(msgs), "after": size(msgs)}}
-    text, e = await summarise(acc, want, sys_ + old, limit, G._tool_names(j.get("use_tools"), msgs, acc), request.headers.get("x-client-id"))
+    names, saved = G._tool_names(j.get("use_tools"), msgs, acc), []
+    if acc.get("memory"):
+        saved, e = await save_first(acc, want, sys_ + old, limit, request.headers.get("x-client-id"))
+        if e:
+            return e
+        names = []                           # the summary itself needs no tools
+    text, e = await summarise(acc, want, sys_ + old, limit, names, request.headers.get("x-client-id"))
     if e:
         return e
     text, lost = keep_numbers(old, text)
     out = [with_summary(sys_, text)] + new
-    return {"messages": out, "removed": len(old), "summary": text, "missing_numbers": lost,
+    return {"messages": out, "removed": len(old), "summary": text, "missing_numbers": lost, **({"remembered": saved} if acc.get("memory") else {}),
             "estimated_tokens": {"before": size(msgs), "after": size(out)}}
 
 

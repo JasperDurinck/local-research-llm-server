@@ -1,6 +1,6 @@
 # Agents: share a narrow access without sharing the key
 
-An agent is the model with its own instructions, tools, notes and people, for one kind of work. You make it on the page **Agents**, invite
+An agent is the model with its own name, instructions, tools, memory, notes and people, for one kind of work. You make it on the page **Agents**, invite
 colleagues, and they choose it at the start of a chat.
 
 ```
@@ -34,12 +34,36 @@ pasted misled the model. The safe limit is what the program and its database acc
 - Everyone who uses the agent sees its instructions, what its tools were asked in their own chats, and the answers.
 - Admins of this server do not get into an agent by being admin. Whoever can read the files of the server can read the keys in them.
 
+## What it remembers
+
+An agent knows its name and its work, and it has a **memory of each person** it talks to. When you tell it something that still matters next time, such as a
+preference, a decision or a fixed setting, it saves one short sentence by itself. You see this in the chat ("Remembered: ..."), and it reads its memory at the start of each new chat.
+
+- **Private per person.** Nobody else can read it: not the other people of the agent, not its owner, not an admin through the page or the API.
+- **Yours to change.** On the page of the agent, "What it remembers about you": add something, let it forget one thing, or everything. Or just tell it in the chat.
+- In a chat that you **share**, the memory is not used, because the others read along. A key for programs never opens it either.
+- It holds 4000 characters, because the model reads all of it; when it is full, the oldest goes. The same thing twice is kept once. If something new may have made something older untrue, the agent
+  is told so, and can remove it.
+- **Shortening a chat:** the agent first gets a chance to save what still matters from the part that goes.
+- It can be switched off per agent (Edit, "Remembers"), and by an admin for all agents.
+- A small model misses things and sometimes saves something useless. Look at the list now and then, and put what must always hold in the instructions.
+
+Why a tool, and not marks in the text or a question after each answer? We tried all three with a small model. It mostly forgot the marks, and when asked afterwards it always found something to
+write down, also when there was nothing, and sometimes something untrue. `bench/memory_live.py` repeats the test for your model.
+
+From a program: `"agent": "a_..."` uses the memory of the account whose key you use; `"memory": false` leaves it out. `GET`, `POST {"text"}`, `DELETE /v1/agents/{id}/memory` and `DELETE .../memory/{number}`.
+
 ## Notes and chats
 
 - **Notes** are shared by everyone who uses the agent. It can search them, and add one when asked, if you allow that. **Pinned** notes are in every
   conversation, so keep them short (4000 characters together).
 - **Chats** are private. Share one with ⋯, Share; "Add everyone of this agent" adds the people it has now. They can then read it and write in it.
 - All of this is stored in the one database file of this server (SQLite, `data/accounts.db`), and is in its backups.
+
+## What an admin can switch off
+
+Settings, Agents: remembering people, notes for everyone, inviting colleagues, and keys for programs. What is off disappears for everyone; what people already have in a memory stays visible to
+them until they delete it. In the API: `PUT /admin/settings {"agent_can": {"memory": false}}`.
 
 ## From a program
 

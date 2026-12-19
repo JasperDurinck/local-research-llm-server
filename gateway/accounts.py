@@ -39,6 +39,7 @@ DEFAULT_SETTINGS = {"site_name": "", "site_text": "",      # what the page calls
                     # files and speech (media.py): four switches, the models for speech ("" = the first that can), and limits
                     "media": {"documents": False, "images": False, "transcribe": False, "speak": False, "transcribe_model": "", "speak_model": "", "voice": "",
                               "max_mb": 20, "max_pages": 200},
+                    "agent_can": {"memory": True, "notes": True, "share": True, "keys": True},      # what agents may do at all (agents.py)
                     "tool_approval": "first", "tool_max_s": 60,      # ask before the model uses a tool (approve.py); longest time limit of a tool
                     "admin_log_days": 730,      # what admins changed (adminlog.py)
                     "guard": {}, "guard_admins": False,      # filters for every account (guard.py); also for admins?
@@ -192,6 +193,11 @@ def check_settings(j, models):
         Gd.check(j["guard"])
     if "tool_approval" in j and j["tool_approval"] not in ("first", "changes", "off"):
         raise ValueError("tool_approval must be first, changes or off")
+    if "agent_can" in j:
+        now = settings()["agent_can"]
+        if not isinstance(j["agent_can"], dict) or set(j["agent_can"]) - set(now) or not all(isinstance(v, bool) for v in j["agent_can"].values()):
+            raise ValueError(f"agent_can takes {', '.join(now)}: true or false")
+        j["agent_can"] = {**now, **j["agent_can"]}
     if "media" in j:
         import media
         j["media"] = media.check_settings(j["media"])

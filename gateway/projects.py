@@ -94,7 +94,7 @@ async def ask_agent(acc, args, chain, client_id, priority):
     try:
         aid, ms = agents_of(acc)[name].get("id"), [{"role": "user", "content": text}]
         if aid:
-            acc = G.Ag.enter(acc, j := {"agent": aid, "messages": ms})
+            acc = G.Ag.enter(acc, j := {"agent": aid, "messages": ms, "memory": False})
         else:
             j = expand(acc, {"profile": name, "messages": ms})
         names = G._tool_names(j.pop("use_tools", None), j["messages"], acc)
