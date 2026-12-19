@@ -26,6 +26,7 @@ what is missing. For trying it all without a real model: choose `fake` there, an
 ## What is kept
 
 - Of a document: its text, and pictures of scanned pages. The file itself is not kept. Click a file in the chat to see exactly what the model gets.
+- Files of a temporary chat are never stored: they stay in the page and go along with each question. An admin can keep pictures in a folder of their own (`FILES_DIR`).
 - Files belong to their chat: people you share it with can see them, and they are deleted with it. Files in no chat go after a day.
 - Recordings and spoken answers are never stored. The request log never holds pictures. If the admin lets it store questions and
   answers (off at first, and the Usage page tells everyone), the text of documents is part of the question.

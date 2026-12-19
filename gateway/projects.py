@@ -348,6 +348,8 @@ async def run_job(job):
     acc = A.account(job["account"])
     if acc is None:
         return A.job_finish(job["id"], "failed", error="the account is disabled or deleted")
+    if not job.get("store", 1):
+        acc = {**acc, "nostore": True}
     try:
         acc, body, names, want, keep = prepare(acc, job["request"])
         r, e = await G._agent_collect(G._agent(acc, "/v1/jobs", body, names, want, keep, "job:" + job["id"]))
@@ -399,6 +401,7 @@ async def worker():
                     G.Ag.prune()
                     G.Media.prune()
                     G.AL.prune()
+                    G.Hist.prune()
                     G.Talks.prune()
                 continue
             if not may_run():
@@ -427,8 +430,8 @@ async def jobs(request):
         return JSONResponse({"jobs": A.job_list(acc["name"], request.query_params.get("status"))})
     j = await G._json(request)
     try:
-        if not isinstance(j, dict) or set(j) - {"request", "tag"}:
-            raise ValueError('body must be {"request": {"messages": [...]}, "tag"?: "..."}')
+        if not isinstance(j, dict) or set(j) - {"request", "tag", "store"} or not isinstance(j.get("store", True), bool):
+            raise ValueError('body must be {"request": {"messages": [...]}, "tag"?: "...", "store"?: true}')
         prepare(acc, j.get("request"))
     except ValueError as e:
         return G._err(400, str(e), "bad_request")
@@ -436,7 +439,7 @@ async def jobs(request):
         return e
     if A.jobs_open(acc["name"]) + G.Tk.open_count(acc["name"]) >= (cap := G.Pol.of(acc)["max_queued_jobs"]):
         return G._err(429, "too many unfinished jobs for this account" if cap else "this account may not use background jobs", "rate_limit")
-    jid = A.job_create(acc["name"], j["request"], str(j["tag"])[:100] if j.get("tag") else None)
+    jid = A.job_create(acc["name"], j["request"], str(j["tag"])[:100] if j.get("tag") else None, not G.Hist.pop(j))
     wake.set()
     return JSONResponse({"id": jid, "status": "queued"}, status_code=202)
 
@@ -468,7 +471,7 @@ async def job(request):
     return JSONResponse(d) if d else G._err(404, f"no job {jid!r}", "not_found")
 
 
-GUIDES = {"": "API_HANDOFF.md", "tasks": "docs/TASKS.md", "tools": "docs/TOOLS.md", "agents": "docs/AGENTS.md", "media": "docs/MEDIA.md", "cli": "docs/CLI.md"}
+GUIDES = {"": "API_HANDOFF.md", "tasks": "docs/TASKS.md", "tools": "docs/TOOLS.md", "agents": "docs/AGENTS.md", "media": "docs/MEDIA.md", "cli": "docs/CLI.md", "guide": "docs/GUIDE.md", "deploy": "docs/DEPLOY.md"}
 
 
 async def help_(request):

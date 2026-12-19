@@ -7,6 +7,7 @@ If you help someone who uses or manages this server, you usually cannot reach it
 ## For someone who uses it
 
 - [docs/CLI.md](docs/CLI.md): how to write the commands, and all of them. Start here. Ask the person for the text behind the button "Copy the guide": it says what they have and may do.
+- [docs/GUIDE.md](docs/GUIDE.md): using the server
 - [docs/AGENTS.md](docs/AGENTS.md): agents, their memory, notes and sharing
 - [docs/TOOLS.md](docs/TOOLS.md): offering own programs as tools
 - [docs/TASKS.md](docs/TASKS.md): the same question for many inputs
@@ -14,6 +15,7 @@ If you help someone who uses or manages this server, you usually cannot reach it
 
 ## For an admin
 
+- [docs/DEPLOY.md](docs/DEPLOY.md): installing, HTTPS, protecting data, backups, new versions. `scripts/setup.sh --ask-ai` and `scripts/doctor.sh --ask-ai` print texts that tell you about the machine
 - [ADMIN_API.md](ADMIN_API.md): all admin commands
 - [README.md](README.md): what it is, installing, security, daily use
 - [docs/cluster.md](docs/cluster.md): sharing a machine, graphics cards, Slurm

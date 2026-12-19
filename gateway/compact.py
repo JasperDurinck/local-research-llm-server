@@ -138,6 +138,8 @@ async def compact(request, acc, j):
     """POST /v1/compact {"messages", "keep"?: 2, "method"?: "summary" | "trim", "max_tokens_after"?, "model"?, "use_tools"?}: a shorter
     list of messages to go on with. Pass the same use_tools as in the conversation, so its cached part is recognised."""
     msgs, (keep, method) = j.get("messages"), _args(j)
+    if G.Hist.pop(j):                        # a temporary chat
+        acc = {**acc, "nostore": True}
     if j.get("agent"):                       # shortening a chat with an agent: it keeps its instructions, tools and memory
         e = {k: j[k] for k in ("agent", "messages", "model", "memory", "memory_until") if k in j}
         try:

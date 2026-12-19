@@ -195,6 +195,35 @@ async def read_document(name, data, scans=0):
 
 
 # ---------- attachments ----------
+def files_dir():
+    """Where pictures go, if the admin wants them outside the database: FILES_DIR in .env, for example on an encrypted or larger disk."""
+    d = G.C.env().get("FILES_DIR")
+    return Path(d) if d else None
+
+
+def _file(d, aid, page):
+    return d / aid[4:6] / f"{aid}-{page}"
+
+
+def _put(aid, page, mime, data):
+    d = files_dir()
+    if d:
+        f = _file(d, aid, page)
+        f.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with os.fdopen(os.open(f, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as h:
+            h.write(data)
+    db().execute("INSERT INTO attachment_images(attachment, page, mime, data) VALUES(?,?,?,?)", (aid, page, mime, b"" if d else data))      # empty: it is in the folder
+
+
+def _bytes(aid, page, data):
+    if data:
+        return bytes(data)
+    try:
+        return _file(files_dir() or Path("/nonexistent"), aid, page).read_bytes()
+    except OSError:
+        raise ValueError("this picture cannot be read: the folder for files is not there (FILES_DIR)") from None
+
+
 def _clean(name):
     return re.sub(r"[\x00-\x1f\x7f/\\\"<>]", "_", str(name)).strip()[:120] or "file"
 
@@ -208,7 +237,7 @@ def get(acc, aid):
 
 
 def images(aid):
-    return {r["page"]: (r["mime"], r["data"]) for r in db().execute("SELECT page, mime, data FROM attachment_images WHERE attachment=? ORDER BY page", (aid,))}
+    return {r["page"]: (r["mime"], _bytes(aid, r["page"], r["data"])) for r in db().execute("SELECT page, mime, data FROM attachment_images WHERE attachment=? ORDER BY page", (aid,))}
 
 
 def view(a):
@@ -218,6 +247,24 @@ def view(a):
     return {"id": a["id"], "name": a["name"], "kind": a["kind"], "size": a["size"], "created": a["created"],
             **({"pages": len(a["pages"]), "total_pages": a["total"], "scanned_pages": empty, "estimated_tokens": sum(cost), "page_tokens": cost}
                if a["kind"] == "document" else {"estimated_tokens": PICTURE_TOKENS})}
+
+
+async def look(acc, name, data):
+    """What add() would say about a file, without keeping anything: for temporary chats, which send their files along with each question."""
+    name = _clean(name)
+    if not data or len(data) > max_bytes():
+        raise ValueError(f"{name} is empty" if not data else f"{name} is larger than {max_bytes() // 2**20} MB")
+    if data[:3] == b"\xff\xd8\xff" or data[:8] == b"\x89PNG\r\n\x1a\n":
+        need(acc, "images")
+        check_image(data)
+        return {"name": name, "kind": "image", "estimated_tokens": PICTURE_TOKENS}
+    need(acc, "documents")
+    d = await read_document(name, data, MAX_SCANS if usable(acc, "images") else 0)
+    if not any(d["pages"]) and not d["scans"]:
+        raise ValueError(f"{name}: no text was found. If it is a scan, a model that can look at pictures is needed")
+    cost = [len(t) // 3 + 1 + (PICTURE_TOKENS if i + 1 in d["scans"] else 0) for i, t in enumerate(d["pages"])]
+    return {"name": name, "kind": "document", "pages": len(d["pages"]), "total_pages": d["total"], "page_tokens": cost, "estimated_tokens": sum(cost),
+            "scanned_pages": [i + 1 for i, t in enumerate(d["pages"]) if len(t) < 20] if d["total"] > 1 or d["scans"] else []}
 
 
 async def add(acc, name, data, chat=None, owner=None):
@@ -246,11 +293,14 @@ async def add(acc, name, data, chat=None, owner=None):
     db().execute("INSERT INTO attachments(id, account, chat, name, kind, size, pages, total, created) VALUES(?,?,?,?,?,?,?,?,?)",
                  (aid, owner, chat, name, rec["kind"], size, rec["pages"], rec["total"], time.time()))
     for p, (mime, b) in rec["images"].items():
-        db().execute("INSERT INTO attachment_images(attachment, page, mime, data) VALUES(?,?,?,?)", (aid, p, mime, b))
+        _put(aid, p, mime, b)
     return view(get(acc, aid) or {})
 
 
 def _drop(where, args):
+    if d := files_dir():
+        for r in db().execute(f"SELECT attachment, page FROM attachment_images WHERE attachment IN (SELECT id FROM attachments WHERE {where})", args).fetchall():
+            _file(d, r["attachment"], r["page"]).unlink(missing_ok=True)
     db().execute(f"DELETE FROM attachment_images WHERE attachment IN (SELECT id FROM attachments WHERE {where})", args)
     return db().execute(f"DELETE FROM attachments WHERE {where}", args).rowcount
 
@@ -647,6 +697,10 @@ async def attachments(request, acc):
     if (e := G.disk_full()):
         return e
     q = request.query_params
+    if q.get("keep") == "0":
+        return await look(acc, q.get("name") or "file", await request.body())
+    if q.get("chat") and (e := G.Hist.closed()):
+        return e
     return await add(acc, q.get("name") or "file", await request.body(), q.get("chat"), q.get("owner"))
 
 
@@ -680,7 +734,7 @@ async def status(request, acc, j):
     open_ = set(A.settings()["allowed_models"])
     missing = {k: [n for n, m in G._all_models().items() if v in (m.get("can") or ()) and n not in every] for k, v in NEEDS.items()}
     r = db().execute("SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS b FROM attachments").fetchone()
-    return {"settings": s, "stored": {"files": r["n"], "mb": round(r["b"] / 2**20, 1)}, "kinds": {
+    return {"settings": s, "folder": str(files_dir() or "") or None, "stored": {"files": r["n"], "mb": round(r["b"] / 2**20, 1)}, "kinds": {
         "documents": {"on": s["documents"], "works": True, "models": []},
         **{k: {"on": s[k], "models": (ms := [m for m in every if v in can(m)]), "works": bool(ms) or s.get(k + "_model") == G.FAKE,
                "open_to_all": [m for m in ms if m in open_], "can_download": missing[k]} for k, v in NEEDS.items()}}}

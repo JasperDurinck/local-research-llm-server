@@ -208,6 +208,11 @@ the cache. A summary loses detail, and a small model can mix up what is left: ke
 Send PDF, Word, text files and pictures with a question, turn speech into text and text into speech, as far as the admin switched it on (`GET /v1/me`, `media`):
 `GET /v1/help/media`, or [docs/MEDIA.md](docs/MEDIA.md).
 
+## Leaving no trace: "store": false
+
+In a chat request, a compact request, a job or a batch. The text is in no log, and an answer that nobody waited for is not kept. Of jobs and batches the input is erased as soon as its answer is there, and the
+rest goes after a day: fetch the results in time. It has no effect if the admin chose that everything is kept (`GET /v1/me`, `history`: `on`). `POST /v1/attachments?keep=0` says what is in a file without storing it.
+
 ## Messages between people
 
 If the admin switched it on (`GET /v1/me`, `talks`). No model is involved.

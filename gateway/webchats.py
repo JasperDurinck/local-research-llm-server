@@ -110,6 +110,8 @@ async def webchat(request, acc, j):
             return G._err(403, "only the owner can delete this chat; you can leave it", "forbidden")
         _forget(owner, wid)
         return {"deleted": A.item_delete(owner, "webchat", wid)}
+    if (e := G.Hist.closed()):
+        return e
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", wid) or len(json.dumps(j)) > 5_000_000 or not isinstance(j.get("messages"), list):
         raise ValueError("not a conversation, or larger than 5 MB")
     old = A.item_get(owner, "webchat", wid)

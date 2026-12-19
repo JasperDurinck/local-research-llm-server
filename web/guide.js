@@ -1,0 +1,7 @@
+// The guides of docs/, to read here: for everyone, and for admins how to run the server.
+(async()=>{const me=await LLM.start('/guide'),p=$('page'),T={guide:'Using it',agents:'Agents',media:'Files and speech',tools:'Own tools',...(me.role==='admin'?{deploy:'Running the server'}:{})},tabs=h('div',{class:'tabs',role:'tablist'}),body=h('div',{class:'guide body'});
+ // the files have fixed line lengths: make paragraphs and list items flow, leave code and tables alone
+ const flow=t=>t.split(/(```[\s\S]*?```)/).map((x,i)=>i%2?x:x.replace(/([^\n])\n(?!\n|$|\s*([-*] |\d+[.)] |[|#>]))\s*/g,'$1 ')).join('');
+ async function show(){const k=Object.hasOwn(T,location.hash.slice(1))?location.hash.slice(1):'guide';tabs.replaceChildren(...Object.entries(T).map(([i,t])=>h('button',{class:i===k?'on':'',role:'tab','aria-selected':String(i===k),onclick:()=>{location.hash=i}},t)));
+  try{body.innerHTML=renderMarkdown(flow((await LLM.get('/v1/help/'+k)).replace(/^# .*\n/,'')));body.querySelectorAll('a').forEach(a=>{const m=(a.getAttribute('href')||'').match(/([A-Z]+)\.md$/),to=m&&m[1].toLowerCase();if(to&&Object.hasOwn(T,to))a.href='#'+to})}catch(e){body.replaceChildren(h('p',{class:'bad'},e.message))}$('main').scrollTop=0}
+ p.replaceChildren(h('div',{class:'row between'},h('h1',null,'Guide'),h('button',{class:'small',onclick:()=>LLM.tour()},'Show me around')),tabs,body);addEventListener('hashchange',show);await show()})();

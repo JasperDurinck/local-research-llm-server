@@ -30,6 +30,7 @@ class Run:
     def __init__(self):
         self.events, self.readers, self.buf, self.done = [], set(), b"", False
         self.started, self.response, self.task = asyncio.Event(), None, None
+        self.keep = True                               # False: a temporary chat; its answer is never written to the database
 
     def feed(self, chunk):
         self.buf += chunk.encode() if isinstance(chunk, str) else chunk
@@ -91,6 +92,8 @@ def keepable(handler):
                 return {"type": "http.request", "body": body, "more_body": False}
             await asyncio.Event().wait()
         run = runs[key] = Run()
+        with contextlib.suppress(ValueError, AttributeError):
+            run.keep = not G.Hist.pop(json.loads(body))
         run.task = asyncio.create_task(_work(key, run, handler, Request(request.scope, receive)))
         await run.started.wait()
         return run.response
@@ -122,7 +125,7 @@ async def _work(key, run, handler, request):
         if run.response is None:
             run.response = G._err(499, "cancelled", "cancelled")
         runs.pop(key, None)
-        if ended:                                     # not when it was stopped with DELETE
+        if ended and run.keep:                                     # not when it was stopped with DELETE
             A.item_put(key[0], "live", key[1], {"events": run.events, "t": time.time()})
             A.db().execute("DELETE FROM items WHERE kind='live' AND updated < ?", (time.time() - KEEP_DAYS * 86400,))
         run.done = True

@@ -267,7 +267,7 @@ async def run_one(name, t, inp, acc, context=None, prio=1, client_id=None):
     want, e = G._pick(acc, t.get("model"))
     if e:
         return {"ok": False, "error": json.loads(e.body)["error"]["message"], "status": e.status_code}
-    rid = G._begin(path, keep=G._keep_cap(acc, t.get("keep_alive")), account=acc["name"], text=_head(context) + _text(inp), priority=prio)
+    rid = G._begin(path, keep=G._keep_cap(acc, t.get("keep_alive")), account=acc["name"], text=None if acc.get("nostore") else _head(context) + _text(inp), priority=prio)
     info = G.inflight[rid]
     info["sticky"] = hash((acc["name"], ver))            # goes back to the copy that has the shared part in its cache
     if client_id:
@@ -493,6 +493,8 @@ def init():
         CREATE TABLE IF NOT EXISTS batch_items(batch TEXT NOT NULL, i INTEGER NOT NULL, input TEXT NOT NULL, result TEXT, seq INTEGER,
             ok INTEGER, abstained INTEGER, seconds REAL, PRIMARY KEY(batch, i)) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS batch_items_seq ON batch_items(batch, seq);""")
+    if "store" not in {r["name"] for r in A.db().execute("PRAGMA table_info(batches)")}:
+        A.db().execute("ALTER TABLE batches ADD COLUMN store INTEGER NOT NULL DEFAULT 1")
 
 
 def _row(account, bid):
@@ -523,7 +525,7 @@ def remove(bid):
 
 
 def prune():
-    for r in A.db().execute("SELECT id FROM batches WHERE finished IS NOT NULL AND finished < ?", (time.time() - KEEP_DAYS * 86400,)).fetchall():
+    for r in A.db().execute("SELECT id FROM batches WHERE finished IS NOT NULL AND (finished < ? OR store=0 AND finished < ?)", (time.time() - KEEP_DAYS * 86400, time.time() - G.Hist.SHORT_S)).fetchall():
         remove(r["id"])
 
 
@@ -553,6 +555,8 @@ async def _work(b):
     bid, acc = b["id"], A.account(b["account"])
     if acc is None:
         return stop(bid, "failed", "the account is disabled or deleted")
+    if not b["store"]:
+        acc = {**acc, "nostore": True}
     d, t = A.db(), json.loads(b["task"])
     rows = [(r["i"], json.loads(r["input"])) for r in d.execute("SELECT i, input FROM batch_items WHERE batch=? AND result IS NULL ORDER BY i", (bid,))]
     seq = d.execute("SELECT COALESCE(MAX(seq), 0) FROM batch_items WHERE batch=?", (bid,)).fetchone()[0]
@@ -575,6 +579,8 @@ async def _work(b):
             seq += 1
             d.execute("UPDATE batch_items SET result=?, seq=?, ok=?, abstained=?, seconds=? WHERE batch=? AND i=?",
                       (json.dumps(r, ensure_ascii=False), seq, int(r["ok"]), int(bool(r.get("abstained"))), (r.get("seconds") or {}).get("total"), bid, r["index"]))
+            if not b["store"] and r["ok"]:                       # "store": false: the input goes as soon as its answer is there
+                d.execute("UPDATE batch_items SET input='null' WHERE batch=? AND i=?", (bid, r["index"]))
     _set(bid, status="done", note=None, finished=time.time())
 
 
@@ -623,8 +629,8 @@ async def batches(request):
         return G._err(413, f"a batch may be at most {MAX_BATCH_BODY // 2**20} MB; split it", "too_large")
     j = await G._json(request)
     try:
-        if not isinstance(j, dict) or set(j) - {"task", "inputs", "context", "tag", "parallel"}:
-            raise ValueError('body must be {"task": name or definition, "inputs": [...], "context"?, "tag"?, "parallel"?}')
+        if not isinstance(j, dict) or set(j) - {"task", "inputs", "context", "tag", "parallel", "store"} or not isinstance(j.get("store", True), bool):
+            raise ValueError('body must be {"task": name or definition, "inputs": [...], "context"?, "tag"?, "parallel"?, "store"?: true}')
         if isinstance(j.get("task"), str):
             name, t = j["task"], get(me, j["task"])
             if t is None:
@@ -648,9 +654,9 @@ async def batches(request):
     bid = "b_" + uuid.uuid4().hex[:16]
     d.execute("BEGIN")
     try:
-        d.execute("INSERT INTO batches(id, account, name, tag, status, task, context, parallel, n, created) VALUES(?,?,?,?,'queued',?,?,?,?,?)",
+        d.execute("INSERT INTO batches(id, account, name, tag, status, task, context, parallel, n, created, store) VALUES(?,?,?,?,'queued',?,?,?,?,?,?)",
                   (bid, me, name, str(j["tag"])[:100] if j.get("tag") else None, json.dumps(t, ensure_ascii=False),
-                   json.dumps(j["context"], ensure_ascii=False) if j.get("context") not in (None, "") else None, par, len(j["inputs"]), time.time()))
+                   json.dumps(j["context"], ensure_ascii=False) if j.get("context") not in (None, "") else None, par, len(j["inputs"]), time.time(), int(not G.Hist.pop(j))))
         d.executemany("INSERT INTO batch_items(batch, i, input) VALUES(?,?,?)", [(bid, i, json.dumps(x, ensure_ascii=False)) for i, x in enumerate(j["inputs"])])
         d.execute("COMMIT")
     except BaseException:

@@ -612,8 +612,8 @@ sched = S.Scheduler(_instances, lambda: int(_cfg_float("MAX_QUEUE", 100)), held=
 
 
 # ---------- request accounting ----------
-def _begin(path, stream=False, keep=None, account=None, priority=1, text=None):
-    """text: the request body, kept only if the admin has switched on logging of prompts."""
+def _begin(path, stream=False, keep=None, account=None, priority=1, text=None, private=False):
+    """text: the request body, kept only if the admin has switched on logging of prompts, and never with private ("store": false)."""
     global counter
     counter += 1
     inflight[counter] = {"start": time.time(), "path": path, "stream": stream, "active": False, "keep_alive": keep,
@@ -622,7 +622,7 @@ def _begin(path, stream=False, keep=None, account=None, priority=1, text=None):
     if text:                                  # the start of a conversation identifies it, to find its copy again
         head = json.dumps(text[:next((i for i, m in enumerate(text) if m.get("role") == "user"), 0) + 1], ensure_ascii=False) if isinstance(text, list) else text[:800] if isinstance(text, str) else repr(text)[:800]
         inflight[counter]["sticky"] = hash((account, head))
-    if text is not None and A.settings()["log_content"]:
+    if text is not None and not private and A.settings()["log_content"]:
         inflight[counter].update(request=text if isinstance(text, str) else json.dumps(text, ensure_ascii=False), response="")
     return counter
 
@@ -979,6 +979,8 @@ async def _agent(acc, path, body, names, want, keep, client_id=None, priority=1,
     names = [n for n in names if n != "ask_agent" or n in extra]
     late = {i: [n for n in l if n in names] for i, l in late.items()}
     body = dict(body)
+    if Hist.pop(body):
+        acc = {**acc, "nostore": True}
     approval = body.pop("tool_approval", None)
     asked = _typed(body["messages"][-1]) if body["messages"][-1].get("role") == "user" else None
     g, out = _guard(acc, body.pop("guard", None)), None
@@ -1019,7 +1021,7 @@ async def _agent(acc, path, body, names, want, keep, client_id=None, priority=1,
     try:
         yield {"object": "chat.completion.chunk", "choices": [], "tools_loaded": names}
         for step in range(MAX_TOOL_STEPS + 1):
-            rid = _begin(path, True, keep, acc["name"], priority, body["messages"])
+            rid = _begin(path, True, keep, acc["name"], priority, body["messages"], bool(acc.get("nostore")))
             inflight[rid]["loop"] = me
             if client_id:
                 inflight[rid]["client_id"] = client_id[:64]
@@ -1338,6 +1340,11 @@ async def proxy(request):
         pass
     if acc.get("only_agent") and not acc.get("agent"):
         return _err(400, "the body must be a chat request", "bad_request")
+    agentic = path == "/v1/chat/completions" and bool(use_tools or _guard(acc, j.get("guard")) or A.settings()["checks"])
+    private = False
+    if not agentic:                           # else _agent takes it out
+        private = Hist.pop(j)
+        body = json.dumps(j).encode()
     # unknown names (e.g. "gpt-4o") mean: the loaded or default model (for non-admins: an allowed one)
     want, e = _pick(acc, j.get("model") if isinstance(j, dict) else None)
     if e:
@@ -1359,7 +1366,7 @@ async def proxy(request):
         return _err(403, "filters are active for this account; only /v1/chat/completions, tasks, chats and jobs can be used", "content_filter")
     if (use_tools or guarded or A.settings()["checks"]) and path == "/v1/chat/completions":
         return await _agent_response(request, acc, path, j, use_tools, want, keep, stream, prio)
-    rid = _begin(path, stream, keep, acc["name"], prio, body.decode("utf8", "replace"))
+    rid = _begin(path, stream, keep, acc["name"], prio, body.decode("utf8", "replace"), private)
     cid = request.headers.get("x-client-id")          # lets POST /admin/cancel stop this request (see cancel())
     if cid:
         inflight[rid]["client_id"] = cid[:64]
@@ -1776,6 +1783,8 @@ async def chats(request):
     acc = request.state.acc
     if request.method == "GET":
         return JSONResponse({"chats": A.chat_list(acc["name"])})
+    if (e := Hist.closed()):
+        return e
     j = await _json(request) or {}
     if j.get("profile"):
         p = P.visible(acc["name"], "profile").get(j.pop("profile"))
@@ -1943,7 +1952,7 @@ class Static(StaticFiles):
         return r
 
 
-PAGES = {"", "login", "chat", "agents", "tools", "api", "projects", "models", "usage", "status", "settings", "console", "bookings", "data", "messages"}
+PAGES = {"", "login", "chat", "agents", "tools", "api", "projects", "models", "usage", "status", "settings", "console", "bookings", "data", "messages", "guide"}
 
 
 async def page(request):
@@ -2004,6 +2013,7 @@ import projects as P                     # these need the functions above
 import live as Live                      # answers that go on when the page is left
 import admin as Adm
 import adminlog as AL                    # what admins changed
+import history as Hist                    # are chats kept, and for how long
 import welcome as Welcome                 # rules at the first use, the tour
 import talks as Talks                     # messages between people
 import cli as Cli                       # commands that people paste

@@ -183,7 +183,8 @@ def _save(d):
 
 def config():
     """Effective settings, as strings."""
-    return {**_file("config.env"), **{k: str(v) for k, v in overrides()["config"].items() if k in SETTINGS}}
+    here = {k: v for k, v in env().items() if k in ("HOST", "GATEWAY_PORT", "BACKEND_PORT") and v}      # of this installation, not in git
+    return {**_file("config.env"), **here, **{k: str(v) for k, v in overrides()["config"].items() if k in SETTINGS}}
 
 
 def check_setting(k, v, cat=None):

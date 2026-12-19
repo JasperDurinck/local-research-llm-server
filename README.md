@@ -74,6 +74,8 @@ Slides that explain it: [docs/slides.pdf](docs/slides.pdf).
 - **Agents:** the model with its own name, instructions, tools, notes and people, and a private memory of each person. Colleagues can use a tool through it without getting its key ([docs/AGENTS.md](docs/AGENTS.md)).
 - **Files and speech:** PDF, Word and text files with a question; pictures, speaking and reading aloud with a model that can. Each is a switch of the admin,
   off at first ([docs/MEDIA.md](docs/MEDIA.md)).
+- **What is kept:** temporary chats that are never stored, deleting old chats by itself, or storing nothing at all. A page tells people where their data is and how it is protected, with
+  facts that the server checks itself, as openly as the admin chooses.
 - **First use:** the mascot shows people around, and an admin can let everyone agree to a few rules first. There is a standard text: use your own judgement, think about tools, research
   only unless approved. The server refuses everything until someone agrees, and keeps who agreed to which text (Settings, First use).
 - **Messages:** people write to each other, one to one or in a group, if an admin switches it on. Only who is in a conversation can read it on the page or through the API.
@@ -90,12 +92,16 @@ Linux, Python 3.11+, git and a C++ compiler. No root needed.
 
 ```bash
 git clone <this repository> local-research-llm-server && cd local-research-llm-server
-scripts/install.sh                     # or: scripts/install.sh manifest.toml, to repeat an existing setup
-scripts/gateway.sh start               # http://127.0.0.1:8080
+scripts/setup.sh                       # ten questions with a suggestion for each; then it installs, downloads a model, starts and checks
 ```
 
-Open the page, choose "First start: create the admin" and enter the master key. `install.sh` says where it is. Then download a model on
-the Models page. From another computer, open a tunnel first: `ssh -N -L 8080:127.0.0.1:8080 you@server`.
+Rather have an AI assistant guide you? `scripts/setup.sh --ask-ai` prints a text to copy into one. `scripts/doctor.sh` says what is wrong and what to do.
+
+| guide | for |
+|---|---|
+| [docs/GUIDE.md](docs/GUIDE.md) | everyone who uses it; also in the page, under your name, Guide |
+| [docs/DEPLOY.md](docs/DEPLOY.md) | whoever installs and manages it: HTTPS, where data is and how to protect it, backups, new versions, moving |
+| [ADMIN_API.md](ADMIN_API.md), [API_HANDOFF.md](API_HANDOFF.md) | all admin commands; the API for programs |
 
 ## Setup in one file
 
@@ -147,6 +153,7 @@ programs, browser -> gateway (Python, one process) -> one llama-server per loade
 | `gateway/scheduler.py`, `resources.py`, `bookings.py` | the queue; pausing, memory and copies; bookings |
 | `gateway/auth.py`, `accounts.py` | sign-in, sessions, keys, sign-on; the database |
 | `gateway/media.py`, `extract.py` | files, pictures and speech; reading PDF and Word in a separate process |
+| `gateway/history.py`, `safety.py`, `datainfo.py` | what is kept; how it is protected; the page Your data |
 | `gateway/welcome.py` | rules at the first use, the tour |
 | `gateway/talks.py` | messages between people |
 | `gateway/cli.py`, `commands.py` | commands that people paste: the list, the guide, checking, running, undo |
@@ -206,6 +213,7 @@ changing `HOST`: without HTTPS, passwords and keys travel unprotected. Set the p
 |---|---|
 | `scripts/gateway.sh start / stop / restart` | the server; `scripts/status.sh` shows what runs |
 | `scripts/config.sh set KEY VALUE` | change a setting without the page |
+| `scripts/doctor.sh` | what is fine, what is not, and what to do |
 | `scripts/service.sh install` | start at boot and back up every night (cron, no root) |
 | `scripts/backup.sh` | back up accounts, chats and settings to `data/backups/`. Copy them to another disk too |
 | `scripts/restore.sh` | list the backups; `--test` checks the newest one without changing anything; `restore.sh NAME` puts one back |

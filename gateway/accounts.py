@@ -46,6 +46,8 @@ DEFAULT_SETTINGS = {"site_name": "", "site_text": "",      # what the page calls
                     "talks": {"enabled": False, "groups": True, "keep_days": 0},      # messages between people (talks.py): off at first
                     # the first time (welcome.py): rules to agree to, off at first; "" = the standard text. And is the tour offered?
                     "terms": {"enabled": False, "programs": False, "title": "", "text": "", "version": 1}, "tour": True,
+                    "history": {"mode": "choice", "days": 0},      # are chats kept, and for how long (history.py)
+                    "data_show": ["place", "safety", "kept", "leaves"],      # what the page "Your data" tells people, once it is shown
                     "tool_approval": "first", "tool_max_s": 60,      # ask before the model uses a tool (approve.py); longest time limit of a tool
                     "admin_log_days": 730,      # what admins changed (adminlog.py)
                     "guard": {}, "guard_admins": False,      # filters for every account (guard.py); also for admins?
@@ -95,6 +97,8 @@ def db():
         for col in ("pw_hash TEXT", "email TEXT", "sso_sub TEXT", "limits TEXT", "tier TEXT", "pending INTEGER NOT NULL DEFAULT 0", "self_limit INTEGER"):
             if col.split()[0] not in have:
                 _db.execute(f"ALTER TABLE accounts ADD COLUMN {col}")
+        if "store" not in {r["name"] for r in _db.execute("PRAGMA table_info(jobs)")}:
+            _db.execute("ALTER TABLE jobs ADD COLUMN store INTEGER NOT NULL DEFAULT 1")
         if "agent" not in {r["name"] for r in _db.execute("PRAGMA table_info(keys)")}:
             _db.execute("ALTER TABLE keys ADD COLUMN agent TEXT")
         _db.execute("CREATE UNIQUE INDEX IF NOT EXISTS accounts_sso ON accounts(sso_sub)")
@@ -204,6 +208,11 @@ def check_settings(j, models):
         if not isinstance(j["agent_can"], dict) or set(j["agent_can"]) - set(now) or not all(isinstance(v, bool) for v in j["agent_can"].values()):
             raise ValueError(f"agent_can takes {', '.join(now)}: true or false")
         j["agent_can"] = {**now, **j["agent_can"]}
+    if "history" in j:
+        import history
+        j["history"] = history.check_settings(j["history"])
+    if "data_show" in j and not (isinstance(j["data_show"], list) and all(x in DEFAULT_SETTINGS["data_show"] for x in j["data_show"])):
+        raise ValueError(f"data_show is a list of: {', '.join(DEFAULT_SETTINGS['data_show'])}")
     if "terms" in j:
         import welcome
         j["terms"] = welcome.check_settings(j["terms"])
@@ -582,10 +591,10 @@ def _job_row(r):
     return d
 
 
-def job_create(account, request, tag=None):
+def job_create(account, request, tag=None, store=True):
     jid = "j_" + secrets.token_hex(8)
-    db().execute("INSERT INTO jobs(id, account, tag, status, request, created) VALUES(?,?,?,'queued',?,?)",
-                 (jid, account, tag, json.dumps(request), time.time()))
+    db().execute("INSERT INTO jobs(id, account, tag, status, request, created, store) VALUES(?,?,?,'queued',?,?,?)",
+                 (jid, account, tag, json.dumps(request), time.time(), int(store)))
     return jid
 
 
@@ -602,6 +611,7 @@ def job_start(jid):
 def job_finish(jid, status, result=None, error=None):
     db().execute("UPDATE jobs SET status=?, result=?, error=?, finished=? WHERE id=?",
                  (status, json.dumps(result) if result else None, error, time.time(), jid))
+    db().execute("UPDATE jobs SET request='{}' WHERE id=? AND store=0", (jid,))      # "store": false: the question goes when the answer is there
 
 
 def job_get(account, jid):
@@ -630,7 +640,7 @@ def jobs_recover():
 
 
 def jobs_prune(days=7):
-    db().execute("DELETE FROM jobs WHERE finished IS NOT NULL AND finished < ?", (time.time() - days * 86400,))
+    db().execute("DELETE FROM jobs WHERE finished IS NOT NULL AND (finished < ? OR store=0 AND finished < ?)", (time.time() - days * 86400, time.time() - 86400))
 
 
 # ---------- request log and usage ----------

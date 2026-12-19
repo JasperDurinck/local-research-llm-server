@@ -13,6 +13,7 @@ import config as C
 import live
 import policy as Pol
 import projects as P
+import safety
 import tools as T
 
 JOB_DAYS = A.jobs_prune.__defaults__[0]
@@ -20,9 +21,10 @@ JOB_DAYS = A.jobs_prune.__defaults__[0]
 
 def facts(acc):
     s, pol = A.settings(), Pol.of(acc)
-    me_only = "you"
+    me_only, h = "you", s["history"]
     keep = [
-        {"what": "Chats", "long": "until you delete them", "who": "you, and the people you share a chat with"},
+        {"what": "Chats", "long": {"off": "not stored", "on": "", "choice": ""}[h["mode"]] or ("until you delete them" if not h["days"] else f"until nobody used them for {h['days']} days, or you delete them"), "who": "you, and the people you share a chat with"},
+        *([{"what": "Temporary chats", "long": "never stored: only in your browser, until you close the page", "who": "only you"}] if h["mode"] != "on" else []),
         {"what": "Files you add to a chat: the text of documents, and pictures", "long": "with the chat; at most a day if they are in no chat", "who": "you, and the people you share the chat with"},
         {"what": "Projects: files, results and instructions", "long": "until they are deleted; a file keeps its last 20 versions", "who": "the members of the project"},
         {"what": "Agents: instructions, notes and people", "long": "until they are deleted; a list of which tools were used, by whom and when, as long as the request log", "who": "the people of the agent; the list of used tools: its owner"},
@@ -53,12 +55,24 @@ def facts(acc):
     return {"server": socket.gethostname(), "folder": str(A.DB.parent.resolve()), "kept": keep, "leaves": leaves, "idle_min": G._idle_min(), "tasks_folder": str(G.TASKS.resolve())}
 
 
+def protection():
+    s = A.settings()
+    return safety.facts(C.ROOT, A.DB.parent, C.config().get("HOST", "127.0.0.1"), s["sso"].get("public_url", "").startswith("https://"), "SQLite: one file in the folder of this server. This program does not encrypt it.", G.Media.files_dir(), s)
+
+
 @Adm.handler(admin=False)
 async def data(request, acc, j):
     s = A.settings()
     if not s["show_data"] and not G._admin(acc):
         return G._err(403, "the admin does not show this", "forbidden")
-    return {"shown": s["show_data"], "text": s["data_text"], "short": s["data_short"], **facts(acc)}
+    f, show = facts(acc), set(s["data_show"])
+    admin = G._admin(acc)
+    f["safety"] = [x if admin else {k: v for k, v in x.items() if k != "do"} for x in protection()]
+    out = {"shown": s["show_data"], "text": s["data_text"], "short": s["data_short"], "show": sorted(show), "idle_min": f["idle_min"]}
+    for part, keys in (("place", ("server", "folder", "tasks_folder")), ("safety", ("safety",)), ("kept", ("kept",)), ("leaves", ("leaves",))):
+        if part in show or admin:
+            out.update({k: f[k] for k in keys})
+    return out
 
 
 routes = [Route("/v1/data", data)]

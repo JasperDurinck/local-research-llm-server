@@ -27,6 +27,8 @@ passwords, keys or secrets in a call (write `"env:NAME"` and say that NAME goes 
 | `PUT /admin/settings {"terms": {"enabled": true, "title": "", "text": "", "programs": false}}` | rules that people agree to before they can use the server; empty = the standard text; lines with `-` become a list; `programs`: also stop API keys of people who did not agree; `"again": true`: ask everyone again |
 | `GET /admin/terms` | who agreed, when, to which text |
 | `PUT /admin/settings {"tour": true}` | offer the tour to new people |
+| `PUT /admin/settings {"history": {"mode": "choice", "days": 0}}` | are chats kept: `choice` (people can start temporary ones), `on`, `off` (nothing is stored); delete chats nobody used for so many days, 0 = never |
+| `PUT /admin/settings {"show_data": true, "data_show": ["safety", "kept", "leaves", "place"]}` | the page Your data, and which parts people see |
 | `PUT /admin/settings {"tool_approval": "first"}` | ask people in the chat before a tool is used: `first` (tools that send or change something), `changes` (only those that can change something), `off` |
 | `PUT /admin/settings {"tool_max_s": 600}` | the longest time limit a tool may have, 5 to 3600 seconds |
 | `GET /admin/log?limit=200&q=text` | what admins changed, newest first; kept for `admin_log_days` |
