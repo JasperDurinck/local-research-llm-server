@@ -136,7 +136,7 @@ def my_tools(acc):
     on = c.get("tools", {})
     return {"when": c.get("when") or ("auto" if A.settings()["chat_tools"] else "off"), "tools": [
         {"name": n, "set": t["set"], "description": t["description"], "parameters": t["params"], "required": t["required"], "host": t["host"], "custom": n in extra,
-         "mine": n in own, "shared": bool(t.get("shared")), "changes": bool(t.get("manual")) and n != "ask_agent", "on": bool(on.get(n, not t.get("manual")))}
+         "mine": n in own, "shared": bool(t.get("shared")), "changes": bool(t.get("manual")) and n != "ask_agent", "tells": bool(t.get("tells")), "on": bool(on.get(n, not t.get("manual")))}
         for n, t in {**T.TOOLS, **extra}.items() if G.Pol.may_use(p, n)]}
 
 
@@ -190,6 +190,8 @@ async def import_tools(request):
             raise ValueError("at most 100 tools per account")
     except (ValueError, T.ToolError) as e:
         return G._err(400, str(e), "bad_request")
+    if shared or any(d.get("shared") for d in old.values()):
+        G.AL.add(acc["name"], f"{'shared' if shared else 'stopped sharing'} the tools of {T.host_of(url)} {'with everyone' if shared else ''}".strip(), ", ".join(found))
     for n in old:
         A.item_delete(acc["name"], "tool", n)
     for n, d in found.items():
@@ -277,7 +279,10 @@ async def item(request):
     if request.method == "GET":
         d = visible(acc["name"], kind).get(name)
         return JSONResponse({"name": name, **_public(kind, d)}) if d else G._err(404, f"no {kind} {name!r} of yours", "not_found")
+    was = bool((A.item_get(acc["name"], kind, name) or {}).get("shared"))
     if request.method == "DELETE":
+        if was:
+            G.AL.add(acc["name"], f"deleted the shared {kind} {name}")
         return (JSONResponse({"deleted": name}) if A.item_delete(acc["name"], kind, name)
                 else G._err(404, f"no {kind} {name!r} of yours", "not_found"))
     d = await G._json(request)
@@ -302,6 +307,8 @@ async def item(request):
     except ValueError as e:
         return G._err(400, str(e), "bad_request")
     A.item_put(acc["name"], kind, name, d)
+    if was or d.get("shared"):
+        G.AL.add(acc["name"], f"{'changed' if was and d.get('shared') else 'shared' if d.get('shared') else 'stopped sharing'} the {kind} {name}", {k: d[k] for k in ("url", "description") if d.get(k)})
     return JSONResponse({"name": name, **_public(kind, d)})
 
 
@@ -391,12 +398,13 @@ async def worker():
                     A.log_prune()
                     G.Ag.prune()
                     G.Media.prune()
+                    G.AL.prune()
                 continue
             if not may_run():
                 await asyncio.sleep(5)
                 continue
             t0 = time.time()
-            while (any(i["priority"] < 2 for i in G.inflight.values()) or G.agents) and time.time() - t0 < MAX_WAIT_FOR_IDLE_S:
+            while (any(i["priority"] < 2 for i in G.inflight.values()) or any(not a.get("asking") for a in G.agents.values())) and time.time() - t0 < MAX_WAIT_FOR_IDLE_S:
                 await asyncio.sleep(0.5)
             if A.job_start(job["id"]):               # False: cancelled while waiting
                 await run_job(job)

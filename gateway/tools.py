@@ -4,7 +4,7 @@ Add a tool: write a function and decorate it with @tool(set, description, params
 chats, searchable, and callable directly with POST /v1/tools/{name}. All tools are read-only: no shell, no file
 access, no arbitrary URLs. "web" and "market" tools send the model's arguments to the public API named in `host`.
 """
-import ast, asyncio, contextlib, datetime as dt, json, math, operator, re, statistics
+import ast, asyncio, contextlib, contextvars, datetime as dt, json, math, operator, re, statistics
 from decimal import Decimal
 from fractions import Fraction
 from zoneinfo import ZoneInfo
@@ -525,8 +525,9 @@ def schema(name, extra=None):
             "parameters": {"type": "object", "properties": t["params"], "required": t["required"]}}}
 
 
-async def run(name, args, extra=None):
-    """Run one call. Always returns a dict: the result, or {"error": message} that the model can react to."""
+async def run(name, args, extra=None, by=None):
+    """Run one call. Always returns a dict: the result, or {"error": message} that the model can react to. by: the account it is for."""
+    caller.set((by["name"], (by.get("agent") or {}).get("id")) if by else None)
     t = TOOLS.get(name) or (extra or {}).get(name)
     if t is None:
         return {"error": f"no tool {name!r}"}
@@ -565,9 +566,18 @@ def render(result):
 
 
 # ---------- HTTP tools: an application's own API as tools ----------
-HTTP_FIELDS = {"tiers", "description", "parameters", "required", "url", "method", "headers", "set", "keywords", "timeout", "shared", "read_only", "server"}
+HTTP_FIELDS = {"tiers", "description", "parameters", "required", "url", "method", "headers", "set", "keywords", "timeout", "shared", "read_only", "server", "tell_user"}
 HTTP_NAME = re.compile(r"^[a-z][a-z0-9_]{1,39}$")
 TYPES = {"string", "number", "integer", "boolean", "array"}
+
+
+caller = contextvars.ContextVar("caller", default=None)      # (account, agent or None) of the call that runs now; see run()
+
+
+def max_seconds():
+    """The longest time the admin gives a tool."""
+    import accounts
+    return accounts.settings()["tool_max_s"]
 
 
 def host_of(url):
@@ -575,7 +585,7 @@ def host_of(url):
     return f"{u.hostname}:{u.port or (443 if u.scheme == 'https' else 80)}"
 
 
-def check_http_tool(name, d, hosts):
+def check_http_tool(name, d, hosts, most=None):
     """Validate a definition; raises ValueError. hosts: allowed "host:port" list, None = any (admin)."""
     if not HTTP_NAME.match(name) or name in TOOLS or name in SETS or name in ("all", "auto", "ask_agent", "agents"):
         raise ValueError("tool names: 2-40 characters a-z 0-9 _, starting with a letter, not the name of a built-in tool or set")
@@ -611,12 +621,14 @@ def check_http_tool(name, d, hosts):
         raise ValueError('"headers" must map header names to strings')
     if hosts is not None and any(v.startswith("env:") for v in h.values()):
         raise ValueError("only the admin can use secrets from .env")
-    for k in ("shared", "read_only"):
+    if any(k.lower().startswith("x-llm-") for k in h):
+        raise ValueError("headers that start with X-LLM- are set by the server itself")
+    for k in ("shared", "read_only", "tell_user"):
         if not isinstance(d.get(k, False), bool):
             raise ValueError(f'"{k}" must be true or false')
     t = d.get("timeout", 15)
-    if isinstance(t, bool) or not isinstance(t, (int, float)) or not 1 <= t <= 60:
-        raise ValueError('"timeout" must be 1 to 60 seconds')
+    if isinstance(t, bool) or not isinstance(t, (int, float)) or not 1 <= t <= (most := most or max_seconds()):
+        raise ValueError(f'"timeout" must be 1 to {most} seconds (an admin can allow more: Settings, Access and limits)')
     for k in ("set", "keywords", "server"):
         if not isinstance(d.get(k, ""), str):
             raise ValueError(f'"{k}" must be a string')
@@ -627,7 +639,7 @@ def check_http_tool(name, d, hosts):
 
 def http_tool(name, d):
     """A definition as a TOOLS entry. Anything but GET may change something, so it is never loaded by auto/all/set, unless its maker
-    says that it only reads ("read_only": true)."""
+    says that it only reads ("read_only": true). tell_user: it gets the name of whoever is asking, as X-LLM-User (and X-LLM-Agent)."""
     async def call(**args):
         args = {k: v for k, v in args.items() if v is not None}
         def fill(m):
@@ -637,15 +649,19 @@ def http_tool(name, d):
             return quote(v, safe="")
         used = {}
         url = re.sub(r"\{(\w+)\}", fill, d["url"])
+        limit, who = min(d.get("timeout", 15), max_seconds()), caller.get()
+        told = {k: v for k, v in (("X-LLM-User", who[0]), ("X-LLM-Agent", who[1])) if v} if d.get("tell_user") and who else {}
         kw = {"params": args} if d["method"] in ("GET", "DELETE") else {"json": args}
         try:                                  # no redirects and no proxy settings: only the registered host is contacted
-            async with httpx.AsyncClient(timeout=d.get("timeout", 15), headers={**UA, **{k: C.secret(v) for k, v in (d.get("headers") or {}).items()}}, trust_env=False) as c:
+            async with asyncio.timeout(limit), httpx.AsyncClient(timeout=limit, headers={**UA, **{k: C.secret(v) for k, v in (d.get("headers") or {}).items()}, **told}, trust_env=False) as c:
                 async with c.stream(d["method"], url, **kw) as r:
                     data = b""
                     async for chunk in r.aiter_bytes():
                         data += chunk
                         if len(data) > 1_000_000:
                             raise ToolError("the answer is larger than 1 MB")
+        except (TimeoutError, httpx.TimeoutException):
+            raise ToolError(f"{name} did not answer within {limit:g} seconds") from None
         except httpx.HTTPError as e:
             raise ToolError(f"{name} is not reachable ({type(e).__name__})") from None
         text = data.decode("utf8", "replace")
@@ -659,11 +675,11 @@ def http_tool(name, d):
         except ValueError:
             return text
     return dict(name=name, set=d.get("set") or "custom", description=d["description"], params=d["parameters"], required=d["required"],
-                keywords=d.get("keywords", ""), fn=call, host=host_of(d["url"]), manual=d["method"] != "GET" and not d.get("read_only"), shared=bool(d.get("shared")))
+                keywords=d.get("keywords", ""), fn=call, host=host_of(d["url"]), manual=d["method"] != "GET" and not d.get("read_only"), where=d["url"], tells=bool(d.get("tell_user")), shared=bool(d.get("shared")))
 
 
 # ---------- tool servers: the standard way to offer tools (docs/TOOLS.md, client/llm_tools.py) ----------
-SERVER_FIELDS = {"name", "description", "parameters", "required", "keywords", "read_only", "timeout"}
+SERVER_FIELDS = {"name", "description", "parameters", "required", "keywords", "read_only", "timeout", "tell_user"}
 
 
 async def read_server(url, headers, hosts):
@@ -682,6 +698,8 @@ async def read_server(url, headers, hosts):
             raise ValueError(f"tool {t['name'][:40]!r}: unknown field(s) {sorted(extra)}")
         d = {k: v for k, v in t.items() if k != "name"} | {"url": f"{url}/tools/{t['name']}", "method": "POST", "server": url, **({"headers": headers} if headers else {}),
                                                           **({"set": name} if name else {})}
+        if isinstance(d.get("timeout"), (int, float)):
+            d["timeout"] = min(d["timeout"], max_seconds())
         try:
             out[t["name"]] = check_http_tool(t["name"], d, hosts)
         except ValueError as e:

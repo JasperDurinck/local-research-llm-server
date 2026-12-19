@@ -29,6 +29,7 @@ pasted misled the model. The safe limit is what the program and its database acc
 
 - The tools are those of the **owner**. If an admin removes an address, or the owner's account is disabled, the agent loses them at once. If the owner's
   account is deleted, the first person who can change it becomes owner, without the old tools.
+- Before a tool sends or changes something, the person who uses the agent is asked ([TOOLS.md](TOOLS.md)). A tool can be told who that person is.
 - Tokens, models and filters are those of the person who asks.
 - Everyone who uses the agent sees its instructions, what its tools were asked in their own chats, and the answers.
 - Admins of this server do not get into an agent by being admin. Whoever can read the files of the server can read the keys in them.

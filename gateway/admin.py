@@ -8,6 +8,7 @@ from starlette.responses import JSONResponse, PlainTextResponse
 from starlette.routing import Route
 
 import accounts as A
+import adminlog as AL
 import app as G
 import config as C
 import hub
@@ -28,11 +29,15 @@ def handler(fn=None, *, admin=True):
                 j = await G._json(request)
                 if not isinstance(j, dict):
                     return G._err(400, "the body must be a JSON object", "bad_request")
+            old = AL.before(request) if admin else None
             try:
                 r = await fn(request, acc, j)
             except ValueError as e:
                 return G._err(409 if "exists" in str(e) else 400, str(e), "bad_request")
-            return r if hasattr(r, "status_code") else JSONResponse(r)
+            r = r if hasattr(r, "status_code") else JSONResponse(r)
+            if admin:
+                AL.done(request, acc, j, old, r.status_code)
+            return r
         return h
     return deco(fn) if fn else deco
 

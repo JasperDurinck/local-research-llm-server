@@ -153,8 +153,8 @@ programs, browser -> gateway (Python, one process) -> one llama-server per loade
 ## CPU and GPU
 
 `scripts/build.sh cpu` builds for this machine's processor. `scripts/build.sh gpu` builds a second server for NVIDIA cards, next to the first one; then
-choose GPU per model on the Models page, or as the default under Machine. **The GPU path has not been tested yet:** it was written on a machine
-without one.
+choose GPU per model on the Models page, or as the default under Machine. With several cards, models on different cards work at the same time
+([docs/cluster.md](docs/cluster.md)). **The GPU path has only been tested with simulated cards:** it was written on a machine without one.
 
 ## Sharing the machine
 
@@ -182,6 +182,8 @@ a large one, a model can run in several **copies**. People can be put in **group
 - Prompts and answers are not logged unless an admin switches that on; the Usage page then says so to everyone.
 - Files that people add are read in a separate process with limits. Pictures and sound only go to the models on this machine; addresses are never opened.
 - The model can only call addresses that an admin has listed, and tools that change something only when the request names them.
+  In the chat, people are asked before a tool sends or changes something ([docs/TOOLS.md](docs/TOOLS.md)).
+- What admins change is written down: who, when, from what to what (Settings, Admin log).
 
 ### Network
 
@@ -195,7 +197,8 @@ changing `HOST`: without HTTPS, passwords and keys travel unprotected. Set the p
 | `scripts/gateway.sh start / stop / restart` | the server; `scripts/status.sh` shows what runs |
 | `scripts/config.sh set KEY VALUE` | change a setting without the page |
 | `scripts/service.sh install` | start at boot and back up every night (cron, no root) |
-| `scripts/backup.sh` | back up accounts, chats and settings to `data/backups/` |
+| `scripts/backup.sh` | back up accounts, chats and settings to `data/backups/`. Copy them to another disk too |
+| `scripts/restore.sh` | list the backups; `--test` checks the newest one without changing anything; `restore.sh NAME` puts one back |
 | `scripts/test.sh`, `scripts/test-ui.sh` | all tests, without a model and without touching the running server |
 
 The full API is in [API_HANDOFF.md](API_HANDOFF.md), also served at `/v1/help`.

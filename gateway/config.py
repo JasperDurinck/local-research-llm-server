@@ -132,6 +132,15 @@ SETTINGS = {
     "JOB_HOURS": (_hours, "Background job hours", "run jobs only between these hours, for example 22-6; empty = always", "now"),
     "JOB_MAX_CPU": (_int(1, 100), "Pause jobs above CPU (%)", "wait while other programs use more than this share of the machine; 100 = never wait", "now"),
 }
+def _cards(v):
+    v = str(v).replace(" ", "")
+    if v in ("", "auto"):
+        return "auto"
+    if v != "all" and not re.fullmatch(r"\d{1,2}(,\d{1,2}){0,15}", v):
+        raise ValueError("must be auto, all, or numbers of cards such as 0 or 0,1")
+    return v
+
+
 CAN = ("image", "transcribe", "speak")      # what a model can do besides text (media.py)
 
 
@@ -143,7 +152,7 @@ def _can(v):
 
 # fields of a model an admin may change; None = back to the default
 MODEL_FIELDS = {"parallel": _int(1, 64), "ctx_per_slot": _int(512, 1048576), "max_tokens": _int(16, 1048576),
-                "device": _choice("cpu", "gpu"), "copies": _int(1, 64), "notes": str, "chat": bool, "can": _can}
+                "device": _choice("cpu", "gpu"), "copies": _int(1, 64), "notes": str, "chat": bool, "can": _can, "cards": _cards}
 
 
 def _file(name):

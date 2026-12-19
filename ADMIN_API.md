@@ -21,12 +21,15 @@ passwords, keys or secrets in a call (write `"env:NAME"` and say that NAME goes 
 | `GET /admin/machine` | all machine settings with explanation, present value and whether it was changed |
 | `PUT /admin/machine {KEY: value}` | change some of them; `null` = back to the default |
 | `GET /admin/settings` / `PUT` | `site_name`, `site_text` (what the page calls itself; empty = the default); `chat_prompt`, `chat_tools` (instruction at the start of every chat on the page; tools `auto` or empty = off); `show_data`, `data_text`, `data_short` (the page "Your data": where data is stored and what may be entered); access: `allowed_models`, `registration` (`closed`, `approve`, `open`), `auto_approve_domains` (only for addresses confirmed by single sign-on), `tiers`, `default_tier`, `agents`, `checks`, `bookings`, `max_requests`, `tokens_per_day`, `max_queued_jobs`, `max_keep_alive_min`, `log_days`, `log_content`, `show_load` (may others see how busy the machine is), `tool_hosts`, `guard`, `guard_admins`, `sso` |
+| `PUT /admin/settings {"tool_approval": "first"}` | ask people in the chat before a tool is used: `first` (tools that send or change something), `changes` (only those that can change something), `off` |
+| `PUT /admin/settings {"tool_max_s": 600}` | the longest time limit a tool may have, 5 to 3600 seconds |
+| `GET /admin/log?limit=200&q=text` | what admins changed, newest first; kept for `admin_log_days` |
 | `GET /admin/media` | files and speech: what is on, what works here, which models could be downloaded for it |
 | `PUT /admin/settings {"media": {"documents": true, "images": false, "transcribe": false, "speak": false}}` | switch them; also `transcribe_model`, `speak_model` (empty = the first that can; `fake` for testing), `voice`, `max_mb`, `max_pages`. Explained in docs/MEDIA.md |
 | `GET /admin/models` | catalogue: on disk, loaded, settings |
 | `POST /admin/models {"name", "repo", "file", "mmproj"?, "can"?, "download": true}` | add a GGUF file from Hugging Face and download it; `mmproj`: its second file for pictures or sound, with `can`: `["image"]`, `["transcribe"]` or `["speak"]` |
 | `GET /admin/hub?q=text` or `?repo=owner/name` | search Hugging Face / list the files of a repository |
-| `PATCH /admin/models/{name} {"parallel", "ctx_per_slot", "max_tokens", "copies", "device", "notes", "chat", "can"}` | settings of one model; `null` = default; applies at the next load |
+| `PATCH /admin/models/{name} {"parallel", "ctx_per_slot", "max_tokens", "copies", "device", "notes", "chat", "can", "cards"}` | settings of one model; `null` = default; applies at the next load. `cards`: `auto`, `all` or `0,1` |
 | `POST` / `DELETE /admin/models/{name}/download` | start or resume / stop a download |
 | `DELETE /admin/models/{name}` | delete the model file |
 | `POST /admin/load {"model"}`, `POST /admin/unload {"model"?, "force": false}` | load / unload; `force: true` cuts off running requests |

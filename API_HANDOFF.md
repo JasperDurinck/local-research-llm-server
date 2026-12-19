@@ -330,7 +330,8 @@ wikipedia).
   numbers: the result there is computed, the sentence around it is written by the model.
 - To continue the conversation yourself, put `tool_messages` before the assistant's answer in the history. The Chats
   API does this for you: set `"settings": {"use_tools": "auto"}` on a chat, or pass it with a message.
-- Streaming works. Extra chunks with empty `choices` carry `tools_loaded`, then `tool_messages` and `tool_runs`.
+- Streaming works. Extra chunks with empty `choices` carry `tools_loaded`, `tools_running`, then `tool_messages` and `tool_runs`.
+- Programs are not asked before a tool runs; the chat page is. To ask a person in your own program: `GET /v1/help/tools`, "Asking the person first".
 - If a message has two or more numbers and clearly asks for a calculation, the gateway tells the model which tool to
   call. Otherwise the model decides, and sometimes skips the tool. Keep thinking off for tool
   work, and treat a number as computed only if it appears in `tool_runs`.

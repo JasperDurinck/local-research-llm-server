@@ -16,16 +16,17 @@
 Then add http://127.0.0.1:9000 on the page Tools (or POST /v1/tools/_import). What is sent over the line is described in docs/TOOLS.md;
 any language can do the same.
 """
-import hmac, inspect, json, typing
+import contextlib, hmac, inspect, json, threading, typing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TOOLS = {}
 TYPES = {str: "string", float: "number", int: "integer", bool: "boolean", list: "array"}
 
 
-def tool(description, *, keywords="", changes=False, timeout=15, **params):
+def tool(description, *, keywords="", changes=False, timeout=15, tell_user=False, **params):
     """params: a description for each argument. Types and defaults come from the function. changes=True: it does more than read, so the
-    model only gets it when someone names it."""
+    model only gets it when someone names it. timeout: seconds the server waits. tell_user=True: user() gives the account name of whoever is
+    asking, so that the tool can show each person only their own data. It is as safe as the key: whoever has the key can send any name."""
     def deco(fn):
         sig, hints = inspect.signature(fn), typing.get_type_hints(fn)
         if unknown := set(params) - set(sig.parameters):
@@ -36,10 +37,18 @@ def tool(description, *, keywords="", changes=False, timeout=15, **params):
             spec[n] = {"type": TYPES.get(typing.get_origin(h) or h, "string"), "description": params.get(n, n.replace("_", " "))}
             if spec[n]["type"] == "array":
                 spec[n]["items"] = {"type": TYPES.get((typing.get_args(h) or (str,))[0], "string")}
-        TOOLS[fn.__name__] = fn, {"name": fn.__name__, "description": description, "parameters": spec, "keywords": keywords, "timeout": timeout, "read_only": not changes,
+        TOOLS[fn.__name__] = fn, {"name": fn.__name__, "description": description, "parameters": spec, "keywords": keywords, "timeout": timeout, "read_only": not changes, **({"tell_user": True} if tell_user else {}),
                                   "required": [n for n, p in sig.parameters.items() if p.default is p.empty]}
         return fn
     return deco
+
+
+_now = threading.local()
+
+
+def user():
+    """The account name of whoever is asking, or None (not told, or tried without the model server)."""
+    return getattr(_now, "user", None)
 
 
 def call(name, args):
@@ -68,7 +77,8 @@ def server(port=9000, name="my_tools", key=None, host="127.0.0.1"):
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(b)))
             self.end_headers()
-            self.wfile.write(b)
+            with contextlib.suppress(OSError):           # the server did not wait any longer
+                self.wfile.write(b)
 
         def allowed(self):
             ok = key is None or hmac.compare_digest(self.headers.get("X-Tool-Key", "").encode(), key.encode())
@@ -86,6 +96,7 @@ def server(port=9000, name="my_tools", key=None, host="127.0.0.1"):
                 return self.reply(413, {"error": "too large"})
             data = self.rfile.read(n)
             if self.allowed():
+                _now.user = self.headers.get("X-LLM-User")
                 try:
                     args = json.loads(data or b"{}")
                 except ValueError:

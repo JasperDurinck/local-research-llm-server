@@ -43,7 +43,8 @@ fi
 case "$DEVICE" in
   gpu) server="$BIN/llama-server-gpu"; DEV_ARGS="-ngl $GPU_LAYERS"
        [ -x "$server" ] || { echo "no GPU build: run scripts/build.sh gpu"; exit 1; }
-       free_mb=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | awk '{s+=$1} END {if (NR) print s}')      # all cards together: llama.cpp divides the layers
+       [ -z "${LLM_CARDS:-}" ] || export CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES="$LLM_CARDS"      # the numbers of nvidia-smi
+       free_mb=$(nvidia-smi ${LLM_CARDS:+-i "$LLM_CARDS"} --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | awk '{s+=$1} END {if (NR) print s}')      # of its cards together: llama.cpp divides the layers
        if [ "$GPU_LAYERS" -ge 99 ] && [ -n "$free_mb" ] && [ $((need_kb/1024)) -gt "$free_mb" ]; then
          echo "refused: $name needs ~$((need_kb/1024)) MB of GPU memory, $free_mb MB is free"; exit 1; fi;;
   *)   server="$BIN/llama-server"; DEV_ARGS="";;
@@ -60,7 +61,7 @@ setsid nohup "${prio[@]}" nice -n "${NICE:-0}" taskset -c "$CORES" "$server" \
   --jinja --metrics --no-webui \
   --cache-ram "${CACHE_RAM_MB:-1024}" $DEV_ARGS $EXTRA_ARGS $MODEL_ARGS > "$log" 2>&1 < /dev/null &
 pid=$!
-echo "$pid" > "$RUNM/$inst.pid"; echo "$port" > "$RUNM/$inst.port"; echo "$PARALLEL" > "$RUNM/$inst.slots"; echo "$CORES" > "$RUNM/$inst.cores"
+echo "$pid" > "$RUNM/$inst.pid"; echo "$port" > "$RUNM/$inst.port"; echo "$PARALLEL" > "$RUNM/$inst.slots"; echo "$CORES" > "$RUNM/$inst.cores"; rm -f "$RUNM/$inst.cards"; [ -z "${LLM_CARDS:-}" ] || echo "$LLM_CARDS" > "$RUNM/$inst.cards"
 setsid nohup "$ROOT/scripts/memguard.sh" "$MEM_CAP_GB" "$ROOT/logs/memguard.log" >/dev/null 2>&1 < /dev/null &
 
 LOAD_TIMEOUT_S=${LOAD_TIMEOUT_S:-360}

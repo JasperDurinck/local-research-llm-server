@@ -61,6 +61,70 @@ def overlap_groups(used):
     return out
 
 
+def pick_cards(cards, need, want="auto", used=()):
+    """Which graphics cards a model gets, as a list of numbers; None if there is no room now. cards: [{"id", "free"}] (bytes).
+    auto: one card if it fits there, best one that no other model uses; else all cards together. One card is faster than two, and the
+    other stays free for another model, which then works at the same time."""
+    if want not in ("auto", "", None):
+        ids = [c["id"] for c in cards] if want == "all" else [int(x) for x in str(want).split(",")]
+        if lost := set(ids) - {c["id"] for c in cards}:
+            raise ValueError(f"there is no graphics card {', '.join(map(str, sorted(lost)))} here; there are: {', '.join(str(c['id']) for c in cards) or 'none'}")
+        return ids if sum(c["free"] for c in cards if c["id"] in ids) >= need else None
+    fit = sorted((c for c in cards if c["free"] >= need), key=lambda c: (c["id"] in used, -c["free"], c["id"]))
+    if fit:
+        return [fit[0]["id"]]
+    return [c["id"] for c in cards] if len(cards) > 1 and sum(c["free"] for c in cards) >= need else None
+
+
+def room_on_cards(cards, need, want, models):
+    """Models to unload until the new one fits: the longest unused first. models: [{"id", "cards", "size", "busy", "used"}]. None: not possible
+    now, because what is in the way is busy. Raises ValueError if it would not fit on empty cards either."""
+    free, out, idle = [dict(c) for c in cards], [], sorted((m for m in models if not m["busy"]), key=lambda m: m["used"])
+    def drop(m, cs):
+        for c in cs:
+            if c["id"] in m["cards"]:
+                c["free"] += m["size"] / len(m["cards"])
+    while pick_cards(free, need, want) is None:
+        if not idle:
+            most = [dict(c) for c in free]
+            for m in models:
+                if m["busy"]:
+                    drop(m, most)
+            if pick_cards(most, need, want) is None:
+                raise ValueError(f"it needs about {need / 2**30:.0f} GB on the graphics cards; free: " + ", ".join(f"card {c['id']}: {c['free'] / 2**30:.0f} GB" for c in cards))
+            return None
+        m = idle.pop(0)
+        out.append(m["id"])
+        drop(m, free)
+    return out
+
+
+card_state = []                          # the last answer of nvidia-smi: [{"id", "free", "total", "name"}]
+
+
+async def read_cards():
+    """Ask nvidia-smi. Only the cards this server may use: CUDA_VISIBLE_DEVICES, which Slurm also sets, counts."""
+    card_state[:] = await asyncio.to_thread(_read_cards)
+    return card_state
+
+
+def _read_cards():
+    import shutil, subprocess
+    if not shutil.which("nvidia-smi"):
+        return []
+    try:
+        t = subprocess.run(["nvidia-smi", "--query-gpu=index,uuid,memory.free,memory.total,name", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    mine, out = os.environ.get("CUDA_VISIBLE_DEVICES"), []
+    mine = None if mine is None else [x.strip() for x in mine.split(",") if x.strip()]
+    for line in t.splitlines():
+        p = [x.strip() for x in line.split(",", 4)]
+        if len(p) == 5 and p[0].isdigit() and p[2].isdigit() and p[3].isdigit() and (mine is None or p[0] in mine or any(p[1].startswith(x) for x in mine if not x.isdigit())):
+            out.append({"id": int(p[0]), "free": int(p[2]) * 2**20, "total": int(p[3]) * 2**20, "name": p[4]})
+    return out
+
+
 def to_free(avail, leave, loaded, emergency):
     """Which model server to stop when memory is short: idle copies, idle models (longest unused first), then kept ones; a busy one
     only in an emergency. loaded: [{"id", "busy", "kept", "used", "copy", "started"}]."""
@@ -98,6 +162,8 @@ def _sig(model):
 
 def need_bytes(model, size):
     """Memory to reserve for a load: the largest use seen with these settings plus 0.5 GB, else file size + 2 GB."""
+    if G._device(model) == "gpu":            # what was measured is normal memory, which says nothing about the cards
+        return int(size * 1.1) + 2 * 2**30
     r = _measured().get(model)
     return r["rss"] + 2**29 if r and r["sig"] == _sig(model) else size + 2 * 2**30
 

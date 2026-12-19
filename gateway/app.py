@@ -125,12 +125,33 @@ def _cores_of(inst):
         return C.cores(_config()["CORES"])
 
 
+def _cards_of(inst):
+    """The graphics cards a running copy has; [] if unknown."""
+    try:
+        return [int(x) for x in (RUNM / f"{inst}.cards").read_text().strip().split(",") if x]
+    except (OSError, ValueError):
+        return []
+
+
 def _group_map():
-    return R.overlap_groups({i: _cores_of(i) for i in _loaded() if _device(_base(i)) == "cpu"})
+    """{copy: group}. Copies in one group take turns, the others work at the same time: per core set, and per graphics card."""
+    on = {i: _device(_base(i)) for i in _loaded()}
+    gpu = {i: _cards_of(i) for i, d in on.items() if d == "gpu"}
+    if all(gpu.values()):
+        gpu = {i: f"gpu{n}" for i, n in R.overlap_groups(gpu).items()}
+    else:                                     # of one of them the card is unknown: to be safe, all take turns
+        gpu = dict.fromkeys(gpu, "gpu")
+    return {**R.overlap_groups({i: _cores_of(i) for i, d in on.items() if d == "cpu"}), **gpu}
 
 
 def _free_group(model):
-    """A core set no running copy touches, or None. On a GPU copies share the card."""
+    """For one more copy: a core set, or graphics cards, that no running copy touches; None if there is none."""
+    if _device(model) == "gpu":
+        used = {c for i in _loaded() for c in _cards_of(i)}
+        try:
+            return R.pick_cards([c for c in R.card_state if c["id"] not in used], _need_bytes(model), _all_models()[model].get("cards", "auto")) or None
+        except ValueError:
+            return None
     if _device(model) != "cpu":
         return _device(model)
     return R.free_group(_core_groups(), [_cores_of(i) for i in _loaded() if _device(_base(i)) == "cpu"])
@@ -139,8 +160,8 @@ def _free_group(model):
 def _instances(model):
     """For the scheduler. A model that is not running (any more) counts as one copy, so the request goes on and gets a clear error."""
     ins = [i for i in _copies(model) if backends.get(i, {}).get("up")] if model != FAKE else []
-    gs = _group_map() if _device(model) == "cpu" else {}
-    return [{"id": i, "slots": _slots(i), "group": gs.get(i, 0) if _device(model) == "cpu" else _device(model)} for i in ins or [model]]
+    gs, d = _group_map() if _device(model) != FAKE else {}, _device(model)
+    return [{"id": i, "slots": _slots(i), "group": gs.get(i, 0 if d == "cpu" else d)} for i in ins or [model]]
 
 
 def _inst_busy(inst):
@@ -294,7 +315,11 @@ async def _refresh_backend():
 
 
 async def backend_poller():
+    n = 0
     while True:
+        if n % 8 == 0 and (ROOT / "bin" / "llama-server-gpu").exists():
+            await R.read_cards()
+        n += 1
         await _refresh_backend()
         await asyncio.sleep(2.0)
 
@@ -359,6 +384,14 @@ def _plan_room(want):
         out.append(n)
         used -= loaded[n]
         avail += loaded[n]
+    if _device(want) == "gpu" and R.card_state and int(_cfg_float("GPU_LAYERS", 999)) >= 99:       # the same on the graphics cards
+        ms = [{"id": n, "cards": _cards_of(n), "size": _need_bytes(_base(n)), "used": last_used.get(_base(n), 0),
+               "busy": bool(_inst_busy(n) or "@" not in n and (_wanted(n) or _kept(n, now)))} for n in loaded if n not in out and _cards_of(n)]
+        try:
+            more = R.room_on_cards(R.card_state, need, _all_models()[want].get("cards", "auto"), ms)
+        except ValueError as e:
+            raise StartFailed(f"{want}: {e}") from None
+        return None if more is None else out + more
     return out
 
 
@@ -373,7 +406,18 @@ async def _launch(inst):
     gs, g = _core_groups(), _free_group(_base(inst))
     i = g if isinstance(g, int) else 0
     polite = P.in_hours(_config().get("POLITE_HOURS", ""), time.localtime().tm_hour)
-    return await _run("backend.sh", inst, env={"LLM_CORES": ",".join(map(str, gs[i])), "LLM_NEED_KB": str(_need_bytes(_base(inst)) // 1024),
+    cards = []
+    if _device(_base(inst)) == "gpu" and await R.read_cards():
+        others = {c for n in _loaded() if n != inst for c in _cards_of(n)}
+        try:
+            cards = R.pick_cards([c for c in R.card_state if "@" not in inst or c["id"] not in others], _need_bytes(_base(inst)), _all_models()[_base(inst)].get("cards", "auto"), others)
+        except ValueError as e:
+            return 1, str(e)
+        if cards is None:
+            if int(_cfg_float("GPU_LAYERS", 999)) >= 99:
+                return 1, "not enough free memory on the graphics cards"
+            cards = [c["id"] for c in R.card_state]            # only a part of the model goes on them
+    return await _run("backend.sh", inst, env={"LLM_CARDS": ",".join(map(str, cards)), "LLM_CORES": ",".join(map(str, gs[i])), "LLM_NEED_KB": str(_need_bytes(_base(inst)) // 1024),
                                                "BACKGROUND_NOW": "1" if polite and _config().get("BACKGROUND") == "1" else "0"})
 
 
@@ -430,6 +474,8 @@ async def ensure_loaded(model=None, rid=None):
                 await _refresh_one(want)
                 if backends.get(want, {}).get("up"):
                     return want
+            if _device(want) == "gpu":
+                await R.read_cards()
             evict = _plan_room(want)
             if evict is not None:
                 break
@@ -519,6 +565,7 @@ def _model_state(name, now):
     st = "starting" if life["starting"] == name or (pid and not b.get("up")) else "ready" if pid else "off"
     return {"model": name, "state": st, "port": b.get("port"), "slots": sum(_slots(i) for i in cs) or b.get("slots_total"), "copies": len(cs), "max_copies": _max_copies(name),
             "inflight": len(_wanted(name)), "rss_gb": round(sum(_rss(_pid(i)) for i in cs if _pid(i)) / 2**30, 2) if pid else 0.0,
+            "cards": sorted({c for i in cs for c in _cards_of(i)}),
             "idle_s": round(now - last_used.get(name, now), 1) if pid and not _wanted(name) else 0.0,
             "unload_in_s": None if u is None else round(u, 1), "keep_alive": _ka_view(name, now)}
 
@@ -931,6 +978,7 @@ async def _agent(acc, path, body, names, want, keep, client_id=None, priority=1,
     names = [n for n in names if n != "ask_agent" or n in extra]
     late = {i: [n for n in l if n in names] for i, l in late.items()}
     body = dict(body)
+    approval = body.pop("tool_approval", None)
     asked = _typed(body["messages"][-1]) if body["messages"][-1].get("role") == "user" else None
     g, out = _guard(acc, body.pop("guard", None)), None
     try:                                      # files: before the filters, so these see the text of documents
@@ -962,6 +1010,9 @@ async def _agent(acc, path, body, names, want, keep, client_id=None, priority=1,
     must = T.must_calculate(asked, names) if names and asked and isinstance(last.get("content"), str) else None
     me = {"client_id": client_id[:64] if client_id else None, "account": acc["name"], "cancelled": False}
     agents[id(me)] = me
+    top = not chain.path                      # else an agent that was asked by this one: the first one passes its questions on
+    if top:
+        chain.ask = Ap.Asker(acc, approval, me)
     total = {"prompt_n": 0, "predicted_n": 0, "prompt_ms": 0.0, "predicted_ms": 0.0}
     cached = None
     try:
@@ -1083,13 +1134,22 @@ async def _agent(acc, path, body, names, want, keep, client_id=None, priority=1,
                         return {"error": f"no tool {c['name']!r}"}
                     if g and ((T.TOOLS.get(c["name"]) or extra.get(c["name"]) or {}).get("host")) and (bad := private.found(c["arguments"])):
                         return {"error": f"not sent: a filter keeps {', '.join(bad)} on this machine"}
+                    if not await chain.ask.allowed(acc, c["name"], c["arguments"], T.TOOLS.get(c["name"]) or extra.get(c["name"]) or {}):
+                        return dict(Ap.NO)
                     if c["name"] == "ask_agent":
                         return await P.ask_agent(acc, c["arguments"], chain, client_id, priority)
-                    return await T.run(c["name"], c["arguments"], extra)
-                results = await asyncio.gather(*(one(c) for c in calls))
+                    return await T.run(c["name"], c["arguments"], extra, acc)
+                yield {"object": "chat.completion.chunk", "choices": [], "tools_running": [c["name"] for c in calls]}
+                work = asyncio.ensure_future(asyncio.gather(*(one(c) for c in calls)))
+                if top:
+                    async with contextlib.aclosing(chain.ask.during(work)) as evs:
+                        async for ev in evs:
+                            yield ev
+                results = await work
                 if acc.get("agent"):
                     for c, r in zip(calls, results):
-                        Ag.called(acc, c["name"], r)
+                        if not (isinstance(r, dict) and r.get("not_allowed")):
+                            Ag.called(acc, c["name"], r)
                 had.update({(c["name"], c["arguments"]): r for c, r in zip(calls, results) if not (isinstance(r, dict) and "result_again" in r)})
                 msg = {"role": "assistant", "content": text, "tool_calls": [
                     {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["arguments"]}} for c in calls]}
@@ -1153,6 +1213,10 @@ async def _agent_response(request, acc, path, j, spec, want, keep, stream, prio=
         names = _tool_names(spec, msgs, acc)
     except ValueError as e:
         return _err(400, str(e), "bad_request")
+    try:
+        j["tool_approval"] = Ap.check(j.get("tool_approval")) if stream else None      # only a stream can ask something
+    except ValueError as e:
+        return _err(400, str(e), "bad_request")
     gen = _agent(acc, path, j, names, want, keep, request.headers.get("x-client-id"), prio)
     if stream:
         async def sse():
@@ -1207,7 +1271,7 @@ async def tool_call(request):
         return _err(403, f"{name} is not allowed for this account", "forbidden")
     if name not in T.TOOLS and name not in extra:
         return _err(404, f"no tool {name!r}; see GET /v1/tools", "not_found")
-    r = await T.run(name, await _json(request), extra)
+    r = await T.run(name, await _json(request), extra, request.state.acc)
     return JSONResponse(r, status_code=400 if isinstance(r, dict) and set(r) == {"error"} else 200)
 
 
@@ -1256,6 +1320,9 @@ async def proxy(request):
                 P.expand(acc, j)
             except ValueError as ex:
                 return _err(400, str(ex), "bad_request")
+            body = json.dumps(j).encode()
+        if not j.get("use_tools") and "tool_approval" in j:
+            j.pop("tool_approval")
             body = json.dumps(j).encode()
         if "use_tools" in j:                  # gateway extension: "auto", "all" or a list of tools/sets
             use_tools = j.pop("use_tools")
@@ -1485,7 +1552,7 @@ async def admin_models(request):
     acc = request.state.acc
     allowed = set(_allowed(acc))
     default = _config().get("MODEL") if _admin(acc) else next((m for m in _allowed(acc) if m != FAKE), None)
-    return JSONResponse({"loaded": sorted(loaded), "default": default, "account": acc,
+    return JSONResponse({"loaded": sorted(loaded), "default": default, "cards": [{"id": c["id"], "name": c["name"], "gb": round(c["total"] / 2**30), "free_gb": round(c["free"] / 2**30, 1)} for c in R.card_state] if _admin(acc) else [], "account": acc,
                          "models": [{"name": k, "params": v.get("params"), "size_gb": v.get("size_gb"),
                                      "can": sorted(Media.can(k) if (ROOT / "models" / v["file"]).exists() else v.get("can") or ()), "companion": bool(v.get("mmproj")) and not C.mmproj_path(k).exists(),
                                      "chat": v.get("chat", True), "reasoning": v.get("reasoning", "toggle"),
@@ -1531,6 +1598,7 @@ async def admin_unload(request):
         return e
     j = await _json(request) or {}
     model = j.get("model")
+    AL.add(request.state.acc["name"], f"unloaded {model or 'all models'}")
     n_cut = len(_active(model=model))
     if j.get("force", True):
         Tk.pause_for(model, "the admin unloaded the model")
@@ -1556,6 +1624,7 @@ async def admin_keepalive(request):
     if name not in _models():
         return _err(400, f"model {name!r} is not on disk", "bad_request")
     _keep_alive(name, minutes)
+    AL.add(request.state.acc["name"], f"keeps {name} loaded " + ("until changed" if minutes < 0 else f"for {minutes:g} minutes") if minutes else f"lets {name} unload again")
     return JSONResponse(_state())
 
 
@@ -1908,6 +1977,7 @@ async def lifespan(app):
     Ag.init()
     Web.init()
     Media.init()
+    AL.init()
     B.init()
     Tk.init()
     A.jobs_recover()
@@ -1928,6 +1998,8 @@ async def lifespan(app):
 import projects as P                     # these need the functions above
 import live as Live                      # answers that go on when the page is left
 import admin as Adm
+import adminlog as AL                    # what admins changed
+import approve as Ap                     # asking before the model uses a tool
 import auth as Auth
 import context as Ctx
 import compact as Cmp
@@ -1954,7 +2026,7 @@ app = Starlette(
         Route("/v1/chats", chats, methods=["GET", "POST"]),
         Route("/v1/chats/{cid}", chat_item, methods=["GET", "PATCH", "DELETE"]),
         Route("/v1/chats/{cid}/{action}", abortable(chat_action), methods=["POST"]),
-        *Live.routes, *Web.routes, *Data.routes, *Media.routes, Route("/v1/models", list_models),
+        *Live.routes, *Web.routes, *Data.routes, *Media.routes, *Ap.routes, *AL.routes(), Route("/v1/models", list_models),
         *Tk.routes,
         Route("/v1/{path:path}", Live.keepable(abortable(proxy)), methods=["GET", "POST"]),
         Mount("/static", Static(directory=ROOT / "web")),

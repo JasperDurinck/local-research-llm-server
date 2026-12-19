@@ -13,7 +13,7 @@ import tools as T
 
 SECTIONS = {"version", "config", "access", "sso", "models", "accounts", "tools", "profiles"}
 ENTRY = ("repo", "file", "revision", "sha256", "size_gb", "params", "licence", "ctx", "notes", "reasoning", "chat", "parallel", "ctx_per_slot",
-         "max_tokens", "device", "can", "mmproj", "mmproj_sha256", "mmproj_gb")
+         "max_tokens", "device", "can", "mmproj", "mmproj_sha256", "mmproj_gb", "cards")
 
 
 def export():
@@ -129,7 +129,7 @@ def apply(d, dry=False, exact=False):
             todo.append(lambda a=a, n=n, f=f: (A.create(n, a.get("role", "user"), a.get("note"), email=a.get("email"), with_key=False), A.update(n, **f)))
         elif any(have[n].get(k) != v for k, v in f.items()):
             changes.append(f"change account {n}"); todo.append(lambda n=n, f=f: A.update(n, **f))
-    for kind, check in (("tool", lambda n, x: T.check_http_tool(n, x, None)), ("profile", lambda n, x: x)):
+    for kind, check in (("tool", lambda n, x: T.check_http_tool(n, x, None, st.get("tool_max_s", old["tool_max_s"]))), ("profile", lambda n, x: x)):
         stored = A.items("admin", kind)
         for x in d.get(kind + "s", []):
             x = dict(x); n = x.pop("name", "")

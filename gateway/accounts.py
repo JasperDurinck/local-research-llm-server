@@ -39,6 +39,8 @@ DEFAULT_SETTINGS = {"site_name": "", "site_text": "",      # what the page calls
                     # files and speech (media.py): four switches, the models for speech ("" = the first that can), and limits
                     "media": {"documents": False, "images": False, "transcribe": False, "speak": False, "transcribe_model": "", "speak_model": "", "voice": "",
                               "max_mb": 20, "max_pages": 200},
+                    "tool_approval": "first", "tool_max_s": 60,      # ask before the model uses a tool (approve.py); longest time limit of a tool
+                    "admin_log_days": 730,      # what admins changed (adminlog.py)
                     "guard": {}, "guard_admins": False,      # filters for every account (guard.py); also for admins?
                     "sso": {"enabled": False, "label": "", "issuer": "", "client_id": "", "client_secret": "", "public_url": "",
                             "allowed_domains": [], "create_accounts": True}}
@@ -170,7 +172,7 @@ def check_settings(j, models):
         if not isinstance(j["tool_hosts"], list) or not all(isinstance(h, str) and re.fullmatch(r"[A-Za-z0-9.-]+:\d{1,5}", h) for h in j["tool_hosts"]):
             raise ValueError('tool_hosts must be a list of "host:port", for example 127.0.0.1:9000')
         j["tool_hosts"] = [h.lower() for h in j["tool_hosts"]]
-    for k, lo, hi in (("max_requests", 1, 10000), ("max_queued_jobs", 1, 100000), ("tokens_per_day", 0, 10**12), ("log_days", 1, 3650), ("max_keep_alive_min", 0, 100000)):
+    for k, lo, hi in (("max_requests", 1, 10000), ("max_queued_jobs", 1, 100000), ("tokens_per_day", 0, 10**12), ("log_days", 1, 3650), ("admin_log_days", 30, 36500), ("tool_max_s", 5, 3600), ("max_keep_alive_min", 0, 100000)):
         if k in j and (isinstance(j[k], bool) or not isinstance(j[k], int) or not lo <= j[k] <= hi):
             raise ValueError(f"{k} must be a whole number from {lo} to {hi}")
     for k, n in (("data_text", 10000), ("chat_prompt", 4000)):
@@ -188,6 +190,8 @@ def check_settings(j, models):
             j[k] = j[k].strip()
     if "guard" in j:
         Gd.check(j["guard"])
+    if "tool_approval" in j and j["tool_approval"] not in ("first", "changes", "off"):
+        raise ValueError("tool_approval must be first, changes or off")
     if "media" in j:
         import media
         j["media"] = media.check_settings(j["media"])

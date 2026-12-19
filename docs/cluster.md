@@ -31,12 +31,14 @@ copies would not help. On machines with several processors, choose the cores per
 
 ## A node with graphics cards, for example 64 threads and two cards of 80 GB
 
-A start for the settings; **none of this has been tried on real cards yet.**
+A start for the settings; **tested with simulated cards only, not on real ones yet.**
 
 - **Cores:** many processors show two threads per real core (`lscpu`, "Thread(s) per core"). Count real cores: with 64 threads on 32 cores, use at most 32 for models.
   When the whole model is on the cards, a few cores per model are enough.
-- **Cards:** llama.cpp divides a model over all cards it can see. A model must fit in their free memory together, with room for the context. To keep one card for other
-  work, start the server with `CUDA_VISIBLE_DEVICES=0`.
+- **Cards:** each model goes on one card if it fits there, on a free one first. So two models on two cards **work at the same time**; two on one card take turns. A model too
+  large for one card is divided over all of them. Choose cards yourself per model: Models, Configure, "Graphics cards" (`auto`, `all`, `0`, `0,1`). If there is no room,
+  models that nobody uses are unloaded first. Only cards that the server was given count: Slurm does that, or start it with `CUDA_VISIBLE_DEVICES=0`.
+- **Copies** of one model go on different cards, if there is one free.
 - **Memory:** `MEM_CAP_GB` counts normal memory, not the memory of the cards. Raise it from 20 for larger models, because the check before loading uses the size of the model.
 - **Many people at once:** raise "Slots per model". A card handles several requests side by side much better than a processor does.
 

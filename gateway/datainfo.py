@@ -29,17 +29,20 @@ def facts(acc):
         {"what": "Answers that nobody came back for", "long": f"up to {live.KEEP_DAYS} days", "who": me_only},
         {"what": "Background jobs and batches: inputs and answers", "long": f"{JOB_DAYS} days after they finish", "who": me_only},
         {"what": "Tasks, profiles and tools you store", "long": "until you delete them", "who": "you; what an admin shares, everyone"},
+        {"what": "What admins changed: settings, rights, accounts", "long": f"{s['admin_log_days']} days", "who": "the admins"},
         {"what": "Request log: time, model, number of tokens", "long": f"{s['log_days']} days", "who": "you and the admins"}]
     if s["log_content"]:
         keep.append({"what": "Request log: text of questions and answers", "long": f"{s['log_days']} days", "who": me_only})
     b = sorted((A.DB.parent / "backups").glob("*.db"))
     if b:
         keep.append({"what": "Backups of all of this", "long": "the newest 14 are kept, so what you delete stays in them for a while", "who": "who manages the server"})
-    out = {}
+    out, named = {}, set()
     for n, t in {**T.TOOLS, **P.custom_tools(acc)}.items():
+        if t.get("tells") and t.get("host"):
+            named.add(t["host"])
         if Pol.may_use(pol, n) and (h := t.get("host") or (urlsplit(t["url"]).netloc if t.get("url") else None)):
             out.setdefault(h, []).append(n)
-    leaves = [{"to": h, "what": "what the tool is asked, such as a search term", "when": "tools: " + ", ".join(ns)} for h, ns in sorted(out.items())]
+    leaves = [{"to": h, "what": "what the tool is asked, such as a search term" + (", and your account name" if h in named else ""), "when": "tools: " + ", ".join(ns)} for h, ns in sorted(out.items())]
     for c in s["checks"]:
         if c.get("url"):
             w = [x for x, on in (("questions", c.get("input", True)), ("answers", c.get("output", True))) if on]

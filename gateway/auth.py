@@ -92,6 +92,8 @@ async def register(request):
                        pending=not admin and tier is None and s["registration"] == "approve")
     except ValueError as e:
         return G._err(409 if "exists" in str(e) else 400, str(e), "bad_request")
+    if admin:
+        G.AL.add("master key", f"made admin account {j['name']}")
     if tier is not None:
         A.invite_use(tok)
     if A.is_pending(j["name"]):

@@ -284,7 +284,7 @@ async def agent(request, acc, me, j, aid):
     if o := owner(aid):
         raw = P.visible(o["name"], "tool")
     ts = [{"name": n, "works": n in own or n in T.TOOLS, "description": (own.get(n) or T.TOOLS.get(n) or {}).get("description"), "host": (own.get(n) or T.TOOLS.get(n) or {}).get("host"),
-           "changes": bool((own.get(n) or {}).get("manual")), "has_key": n in own and bool(raw.get(n, {}).get("headers"))} for n in a["tools"]]
+           "changes": bool((own.get(n) or {}).get("manual")), "tells": bool((own.get(n) or {}).get("tells")), "has_key": n in own and bool(raw.get(n, {}).get("headers"))} for n in a["tools"]]
     out = {**a, "tools": ts, "role": r, "paused": o is None,
            "people": [dict(p) for p in db().execute("SELECT account, role FROM agent_people WHERE agent=? ORDER BY rowid", (aid,))]}
     if RANK[r] >= RANK["editor"]:
