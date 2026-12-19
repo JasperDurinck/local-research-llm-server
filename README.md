@@ -113,7 +113,7 @@ Secrets are never in that file. They live in `.env` (copy `.env.example`), and s
 
 ## Configuring without the page, or with help from an AI assistant
 
-- **Command line** (in the menu): for people who do not want to go through all settings. "Copy the guide" gives one text for an AI assistant of your choice, for example one in
+- **Command line** (in the menu, under More): for people who do not want to go through all settings. "Copy the guide" gives one text for an AI assistant of your choice, for example one in
   the browser: how to write commands, what you may do, and what you have now. Say what you want, paste the whole answer back, and see in plain words what each command would do and what changes
   from what to what. Then run it, and undo it if you like. Commands run with your own rights, never more.
 - **An admin decides** who else has this page and what can be done there (Settings, Command line, and per group under Groups; off at first). Keys, passwords and chats are never possible there.
