@@ -1,5 +1,5 @@
 // The guides of docs/, to read here: for everyone, and for admins how to run the server.
-(async()=>{const me=await LLM.start('/guide'),p=$('page'),T={guide:'Using it',agents:'Agents',media:'Files and speech',tools:'Own tools',...(me.role==='admin'?{deploy:'Running the server'}:{})},tabs=h('div',{class:'tabs',role:'tablist'}),body=h('div',{class:'guide body'});
+(async()=>{const me=await LLM.start('/guide'),p=$('page'),T={guide:'Using it',agents:'Agents',media:'Files and speech',tools:'Own tools',...(me.role==='admin'?{deploy:'Running the server',database:'Database'}:{})},tabs=h('div',{class:'tabs',role:'tablist'}),body=h('div',{class:'guide body'});
  // the files have fixed line lengths: make paragraphs and list items flow, leave code and tables alone
  const flow=t=>t.split(/(```[\s\S]*?```)/).map((x,i)=>i%2?x:x.replace(/([^\n])\n(?!\n|$|\s*([-*] |\d+[.)] |[|#>]))\s*/g,'$1 ')).join('');
  async function show(){const k=Object.hasOwn(T,location.hash.slice(1))?location.hash.slice(1):'guide';tabs.replaceChildren(...Object.entries(T).map(([i,t])=>h('button',{class:i===k?'on':'',role:'tab','aria-selected':String(i===k),onclick:()=>{location.hash=i}},t)));

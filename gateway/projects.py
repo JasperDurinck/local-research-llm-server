@@ -411,7 +411,8 @@ async def worker():
             while (any(i["priority"] < 2 for i in G.inflight.values()) or any(not a.get("asking") for a in G.agents.values())) and time.time() - t0 < MAX_WAIT_FOR_IDLE_S:
                 await asyncio.sleep(0.5)
             if A.job_start(job["id"]):               # False: cancelled while waiting
-                await run_job(job)
+                with G.D.acting(job["account"]):
+                    await run_job(job)
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -471,7 +472,7 @@ async def job(request):
     return JSONResponse(d) if d else G._err(404, f"no job {jid!r}", "not_found")
 
 
-GUIDES = {"": "API_HANDOFF.md", "tasks": "docs/TASKS.md", "tools": "docs/TOOLS.md", "agents": "docs/AGENTS.md", "media": "docs/MEDIA.md", "cli": "docs/CLI.md", "guide": "docs/GUIDE.md", "deploy": "docs/DEPLOY.md"}
+GUIDES = {"": "API_HANDOFF.md", "tasks": "docs/TASKS.md", "tools": "docs/TOOLS.md", "agents": "docs/AGENTS.md", "media": "docs/MEDIA.md", "cli": "docs/CLI.md", "guide": "docs/GUIDE.md", "deploy": "docs/DEPLOY.md", "database": "docs/DATABASE.md"}
 
 
 async def help_(request):

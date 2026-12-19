@@ -11,6 +11,7 @@ from starlette.routing import Route
 import accounts as A
 import admin as Adm
 import app as G
+import db as D
 
 MAX_TEXT, MAX_PEOPLE, MAX_TALKS, PER_MINUTE = 8000, 100, 500, 60
 GONE = "(deleted account)"
@@ -109,6 +110,7 @@ def _drop(tid):
     db().execute("DELETE FROM talks WHERE id=?", (tid,))
 
 
+@D.server
 def _leave(tid, who):
     db().execute("DELETE FROM talk_people WHERE talk=? AND account=?", (tid, who))
     left = people(tid)
@@ -204,7 +206,7 @@ async def talk(request, me, j, tid):
         if "seen" in j:
             if isinstance(j["seen"], bool) or not isinstance(j["seen"], int):
                 raise ValueError("seen is the number of a message")
-            db().execute("UPDATE talk_people SET seen=MAX(seen, ?) WHERE talk=? AND account=?", (min(j["seen"], _last(tid)), tid, me))
+            db().execute("UPDATE talk_people SET seen=? WHERE talk=? AND account=? AND seen<?", (n := min(j["seen"], _last(tid)), tid, me, n))
         if "name" in j:
             if t["pair"] is not None or t["keeper"] != me:
                 raise ValueError("only who keeps the group can rename it")

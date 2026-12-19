@@ -11,6 +11,7 @@ import accounts as A
 import adminlog as AL
 import app as G
 import config as C
+import db as D
 import hub
 import manifest as M
 
@@ -31,7 +32,8 @@ def handler(fn=None, *, admin=True):
                     return G._err(400, "the body must be a JSON object", "bad_request")
             old = AL.before(request) if admin else None
             try:
-                r = await fn(request, acc, j)
+                with D.system() if admin else contextlib.nullcontext():      # admins manage what is not theirs; their own chats go through the other calls
+                    r = await fn(request, acc, j)
             except ValueError as e:
                 return G._err(409 if "exists" in str(e) else 400, str(e), "bad_request")
             r = r if hasattr(r, "status_code") else JSONResponse(r)

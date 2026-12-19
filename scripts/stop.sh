@@ -20,7 +20,7 @@ case "${1:-}" in
           for f in "$RUNM"/*.pid; do [ -f "$f" ] || continue; stop_one "$(basename "$f" .pid)"; n=$((n+1)); done
           [ $n = 0 ] && echo "no model loaded"
           rm -f "$ROOT/run/server.pid" "$ROOT/run/server.model"   # layout before multi-model
-          [ "${1:-}" = all ] && "$ROOT/scripts/gateway.sh" stop;;
+          if [ "${1:-}" = all ]; then "$ROOT/scripts/gateway.sh" stop; [ ! -d "$ROOT/data/postgres" ] || "$ROOT/scripts/db.sh" stop; fi;;
   *) stop_one "$1";;
 esac
 exit 0

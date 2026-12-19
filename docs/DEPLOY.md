@@ -9,7 +9,7 @@ git clone <this repository> local-research-llm-server && cd local-research-llm-s
 scripts/setup.sh
 ```
 
-It looks at the machine, asks ten questions with a suggestion for each, and then installs, downloads a model, starts and checks everything. Press Enter ten times and you have a good start.
+It looks at the machine, asks a few questions with a suggestion for each, and then installs, downloads a model, starts and checks everything. Press Enter each time and you have a good start.
 
 | | |
 |---|---|
@@ -71,7 +71,7 @@ Let people in: Settings, Accounts, Invites, or let them register and approve the
 
 | what | where |
 |---|---|
-| accounts, chats, agents, messages, the text of documents | `data/accounts.db`, one SQLite file |
+| accounts, chats, agents, messages, the text of documents | `data/accounts.db`, one SQLite file; or PostgreSQL |
 | pictures and scanned pages | the same file, or the folder `FILES_DIR` in `.env` |
 | machine settings | `data/config.json` |
 | secrets | `.env` and `~/.config/local-llm/` |
@@ -86,6 +86,11 @@ Let people in: Settings, Accounts, Invites, or let them register and approve the
 4. **Do not use patient data** before your data protection officer has agreed. This is research software without approval for clinical use.
 
 People can see all this themselves, as openly as you choose: Settings, Data notice. The server checks the facts, and you add what it cannot know.
+
+## PostgreSQL instead of a file
+
+For a group or data that matters: `scripts/db.sh create` makes a closed-off PostgreSQL and moves everything into it; `scripts/db.sh use URL` takes one that runs already. The database itself then only gives each
+person their own and shared data. All about it: [DATABASE.md](DATABASE.md).
 
 ## What to keep, and for how long
 

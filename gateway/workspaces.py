@@ -12,6 +12,7 @@ from starlette.routing import Route
 import accounts as A
 import admin as Adm
 import app as G
+import db as D
 
 MAX_FILE, MAX_FILES, MAX_PROJECTS, VERSIONS = 1_000_000, 500, 200, 20
 RANK = {"viewer": 1, "editor": 2, "owner": 3}
@@ -112,6 +113,7 @@ def _drop_file(fid):
     db().execute("DELETE FROM files WHERE id=?", (fid,))
 
 
+@D.server
 def delete_project(pid):
     for r in db().execute("SELECT id FROM files WHERE project=?", (pid,)).fetchall():
         _drop_file(r["id"])
@@ -296,7 +298,7 @@ async def share(request, me, j, pid):
     c = A.items(me, "webchat").get(wid)
     if c is None or c.get("project") != pid:
         raise Missing("no such chat of yours in this project")
-    db().execute("INSERT OR REPLACE INTO shared_chats(project, account, chat) VALUES(?,?,?)", (pid, me, wid))
+    db().execute("INSERT INTO shared_chats(project, account, chat) VALUES(?,?,?) ON CONFLICT(account, chat) DO UPDATE SET project=excluded.project", (pid, me, wid))
     return {"shared": True}
 
 

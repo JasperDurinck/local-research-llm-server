@@ -26,6 +26,7 @@ from starlette.responses import JSONResponse, Response, StreamingResponse, FileR
 from starlette.routing import Route, Mount
 from starlette.staticfiles import StaticFiles
 
+import db as D
 import config as C                       # settings, model catalogue, .env
 import accounts as A                     # accounts, chats, settings (SQLite)
 import guard as Gd                       # filters for questions and answers
@@ -731,6 +732,7 @@ def _authorized(request):
     if acc and acc.get("only_agent") and (request.method, request.url.path) not in (("POST", "/v1/chat/completions"), ("GET", "/v1/models")):
         acc = None                                 # a key of one agent opens nothing else
     request.state.acc = acc
+    D.who.set(acc["name"] if acc else D.NOBODY)      # from here on the database shows this person's rows and no others (db.py)
     return acc
 
 
@@ -1972,6 +1974,19 @@ async def page(request):
                                    "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"})
 
 
+def tables():
+    """Everything the program stores, made if it is not there yet."""
+    A.db()
+    for m in (W, Ag, Web, Media, AL, Talks, B, Tk):
+        m.init()
+    if A.db_url():
+        A.db().secure()
+
+
+async def no_database(request, e):
+    return _err(503, "the database cannot be reached just now; try again in a moment", "database")
+
+
 @contextlib.asynccontextmanager
 async def lifespan(app):
     global client, life_lock
@@ -1984,16 +1999,10 @@ async def lifespan(app):
     for f in TASKS.glob("*.json") if TASKS.exists() else []:     # tasks from before accounts belong to admin
         (TASKS / "admin").mkdir(exist_ok=True)
         f.replace(TASKS / "admin" / f.name)
-    A.db()
+    tables()
+    if A.db_url():
+        A.db().only_one()
     A.registration_token()
-    W.init()
-    Ag.init()
-    Web.init()
-    Media.init()
-    AL.init()
-    Talks.init()
-    B.init()
-    Tk.init()
     A.jobs_recover()
     A.import_old_log(ROOT / "logs" / "requests.jsonl")
     for r in reversed(A.log_list(limit=200)):     # the dashboard's history survives a restart
@@ -2033,7 +2042,7 @@ import datainfo as Data                  # what is stored and where, for users
 import fake
 
 app = Starlette(
-    middleware=[Middleware(Welcome.Gate)],
+    middleware=[Middleware(Welcome.Gate)], exception_handlers={D.Down: no_database},
     routes=[
         Route("/", page), Route("/healthz", healthz), Route("/stats", stats),
         Route("/admin/state", admin_state), Route("/admin/models", admin_models, methods=["GET"]),

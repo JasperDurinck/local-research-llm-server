@@ -13,6 +13,7 @@ from starlette.routing import Route
 import accounts as A
 import admin as Adm
 import app as G
+import db as D
 
 TEXT = """This server runs language models for research. The models are local: what you write and add stays on this server, unless {way}
 
@@ -68,17 +69,28 @@ def must(acc):
     return bool(t["enabled"] and acc["name"] != "admin" and ((agreed(acc["name"]) or {}).get("version") or 0) < t["version"])
 
 
+def _must(acc):
+    with D.acting(acc["name"]):
+        return must(acc)
+
+
 class Gate:
     """In front of the app: nothing of the API works before someone agreed."""
     def __init__(self, app):
         self.app = app
 
     async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        with D.acting(D.NOBODY):                  # until the sign-in is checked (app._authorized), the database shows nothing of anyone
+            await self._go(scope, receive, send)
+
+    async def _go(self, scope, receive, send):
         p = scope.get("path", "")
         if scope["type"] == "http" and p.startswith(("/v1/", "/admin/", "/stats")) and p not in FREE and (t := A.settings()["terms"])["enabled"]:
             r = Request(scope)
             by_key = bool(r.headers.get("authorization") or r.headers.get("x-api-key"))
-            if (t["programs"] or not by_key) and (acc := G._account(r)) and must(acc):
+            if (t["programs"] or not by_key) and (acc := G._account(r)) and _must(acc):
                 return await G._err(403, "first read and accept the rules of this server: open its page in the browser", "terms")(scope, receive, send)
         await self.app(scope, receive, send)
 
@@ -97,8 +109,9 @@ async def terms(request, acc, j):
             raise ValueError("there are no rules to accept")
         if j.get("id") != t["id"]:
             return G._err(409, "the rules were changed just now; read them again", "conflict")
-        if A.item_get("admin", "terms_text", t["id"]) is None:      # word for word what people agreed to
-            A.item_put("admin", "terms_text", t["id"], {"title": t["title"], "text": t["text"], "t": time.time()})
+        with D.system():
+            if A.item_get("admin", "terms_text", t["id"]) is None:      # word for word what people agreed to
+                A.item_put("admin", "terms_text", t["id"], {"title": t["title"], "text": t["text"], "t": time.time()})
         mine = {"version": t["version"], "id": t["id"], "t": time.time()}
         A.item_put(acc["name"], "terms", "agreed", mine)
     if not t["enabled"]:

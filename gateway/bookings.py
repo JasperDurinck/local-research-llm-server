@@ -21,7 +21,7 @@ def db():
 
 def init():
     db().execute("""CREATE TABLE IF NOT EXISTS bookings(id TEXT PRIMARY KEY, account TEXT NOT NULL, model TEXT NOT NULL, slots INTEGER NOT NULL, start REAL NOT NULL,
-        end REAL NOT NULL, reason TEXT, status TEXT NOT NULL, note TEXT, decided_by TEXT, created REAL NOT NULL, used REAL)""")
+        "end" REAL NOT NULL, reason TEXT, status TEXT NOT NULL, note TEXT, decided_by TEXT, created REAL NOT NULL, used REAL)""")
 
 
 def rules():
@@ -33,7 +33,7 @@ def slots_of(model):
 
 
 def _between(start, end, but=None):
-    return [dict(r) for r in db().execute("SELECT * FROM bookings WHERE status='approved' AND start < ? AND end > ? AND id <> ? ORDER BY start", (end, start, but or ""))]
+    return [dict(r) for r in db().execute("SELECT * FROM bookings WHERE status='approved' AND start < ? AND \"end\" > ? AND id <> ? ORDER BY start", (end, start, but or ""))]
 
 
 def fits(model, slots, start, end, but=None):
@@ -112,20 +112,20 @@ async def bookings(request, acc, j):
     if request.method == "GET":
         if not r["enabled"]:
             return {"enabled": False}
-        rows = [dict(x) for x in db().execute("SELECT * FROM bookings WHERE end > ? AND (status='approved' OR account=? OR ?) ORDER BY start",
+        rows = [dict(x) for x in db().execute("SELECT * FROM bookings WHERE \"end\" > ? AND (status='approved' OR account=? OR ?=1) ORDER BY start",
                                               (now - 7 * 86400, acc["name"], G._admin(acc)))]
         return {"enabled": True, "may": may(acc), "rules": r, "bookings": [_show(b, acc) for b in rows if b["end"] > now or b["account"] == acc["name"] or G._admin(acc)],
                 "models": {m: slots_of(m) for m in G._allowed(acc) if m != G.FAKE}}
     if not r["enabled"] or may(acc) == "no":
         return G._err(403, "this account cannot book", "forbidden")
     b = _clean(j, acc, r, now)
-    if db().execute("SELECT COUNT(*) FROM bookings WHERE account=? AND status IN ('requested','approved') AND end > ?", (acc["name"], now)).fetchone()[0] >= r["max_open"] and not G._admin(acc):
+    if db().execute("SELECT COUNT(*) FROM bookings WHERE account=? AND status IN ('requested','approved') AND \"end\" > ?", (acc["name"], now)).fetchone()[0] >= r["max_open"] and not G._admin(acc):
         raise ValueError(f"at most {r['max_open']} open bookings per account")
     if why := fits(b["model"], b["slots"], b["start"], b["end"]):
         raise ValueError(why)
     auto = may(acc) == "auto" or 0 < b["end"] - b["start"] <= r["auto_hours"] * 3600
     bid = "b_" + secrets.token_hex(6)
-    db().execute("INSERT INTO bookings(id, account, model, slots, start, end, reason, status, decided_by, created) VALUES(?,?,?,?,?,?,?,?,?,?)",
+    db().execute("INSERT INTO bookings(id, account, model, slots, start, \"end\", reason, status, decided_by, created) VALUES(?,?,?,?,?,?,?,?,?,?)",
                  (bid, acc["name"], b["model"], b["slots"], b["start"], b["end"], b["reason"], "approved" if auto else "requested", "rule" if auto else None, now))
     forget()
     return _get(bid)

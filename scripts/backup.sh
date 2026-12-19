@@ -4,12 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 umask 077; mkdir -p data/backups; t=$(date +%F_%H%M%S)
-python3 - "data/backups/$t.db" <<'PY'
-import sqlite3, sys
-a, b = sqlite3.connect("data/accounts.db"), sqlite3.connect(sys.argv[1])
-a.backup(b)
-assert b.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-PY
+.venv/bin/python gateway/dbtool.py _backup "data/backups/$t.db"      # always one SQLite file, also from PostgreSQL
 [ ! -f data/config.json ] || cp data/config.json "data/backups/$t.config.json"
 [ ! -d tasks ] || tar czf "data/backups/$t.tasks.tar.gz" tasks
 ls -1 data/backups/*.db | sort | head -n -14 | while read -r f; do rm -f "${f%.db}".*; done

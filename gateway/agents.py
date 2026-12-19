@@ -20,6 +20,7 @@ from starlette.routing import Route
 import accounts as A
 import admin as Adm
 import app as G
+import db as D
 import projects as P
 import tools as T
 
@@ -317,6 +318,7 @@ def note_add(aid, by, text, through=False):
     return {"id": c.lastrowid}
 
 
+@D.server
 def delete(aid):
     for t in ("agent_people", "agent_notes", "agent_calls", "agent_memory"):
         db().execute(f"DELETE FROM {t} WHERE agent=?", (aid,))
@@ -410,7 +412,8 @@ async def person(request, acc, me, j, aid):
         if not db().execute("DELETE FROM agent_people WHERE agent=? AND account=?", (aid, who)).rowcount:
             raise Missing("not one of its people")
         db().execute("DELETE FROM keys WHERE agent=? AND account=?", (aid, who))
-        db().execute("DELETE FROM agent_memory WHERE agent=? AND account=?", (aid, who))
+        with D.system():                     # also when the owner takes someone out: that memory is not the owner's
+            db().execute("DELETE FROM agent_memory WHERE agent=? AND account=?", (aid, who))
         return {"removed": who}
     if j.get("role") not in ("user", "editor"):
         raise ValueError('role must be "user" or "editor"')
@@ -467,7 +470,7 @@ async def memory(request, acc, me, j, aid):
     need(aid, me)
     if request.method == "DELETE":
         mid = request.path_params.get("mid")
-        n = db().execute("DELETE FROM agent_memory WHERE agent=? AND account=? AND (? IS NULL OR id=?)", (aid, me, mid, mid)).rowcount
+        n = db().execute("DELETE FROM agent_memory WHERE agent=? AND account=? AND (CAST(? AS BIGINT) IS NULL OR id=?)", (aid, me, mid, mid)).rowcount
         if mid is not None and not n:
             raise Missing("no such thing in your memory")
         return {"deleted": n}

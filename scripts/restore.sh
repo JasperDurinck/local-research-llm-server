@@ -34,8 +34,10 @@ case "${1:-}" in
   *) n=$(name "$1"); t=$(mktemp -d -p data); trap 'rm -rf "$t"' EXIT; collect "$n" "$t"; has=$(check "$t")      # everything is checked before anything changes
      was=0; scripts/gateway.sh running && was=1
      scripts/gateway.sh stop
-     now=""; if [ -f data/accounts.db ]; then scripts/backup.sh; now=$(ls -1 $dir/*.db | sort | tail -1 | xargs basename -s .db); fi
-     rm -f data/accounts.db-wal data/accounts.db-shm; mv "$t/accounts.db" data/accounts.db
+     db=$(sed -n 's/^LLM_DB_URL=//p' .env 2>/dev/null || true)
+     now=""; if [ -f data/accounts.db ] || [ -n "$db" ]; then scripts/backup.sh; now=$(ls -1 $dir/*.db | sort | tail -1 | xargs basename -s .db); fi
+     if [ -n "$db" ]; then .venv/bin/python gateway/dbtool.py _restore "$t/accounts.db"      # into PostgreSQL: all or nothing
+     else rm -f data/accounts.db-wal data/accounts.db-shm; mv "$t/accounts.db" data/accounts.db; fi
      if [ -f "$t/config.json" ]; then mv "$t/config.json" data/config.json; else rm -f data/config.json; fi
      if [ -d "$t/tasks" ]; then rm -rf tasks; mv "$t/tasks" tasks; fi
      echo "restored $n: $has"; [ -z "$now" ] || echo "as it was before: scripts/restore.sh $now"

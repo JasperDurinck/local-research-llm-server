@@ -92,7 +92,7 @@ Linux, Python 3.11+, git and a C++ compiler. No root needed.
 
 ```bash
 git clone <this repository> local-research-llm-server && cd local-research-llm-server
-scripts/setup.sh                       # ten questions with a suggestion for each; then it installs, downloads a model, starts and checks
+scripts/setup.sh                       # a few questions with a suggestion for each; then it installs, downloads a model, starts and checks
 ```
 
 Rather have an AI assistant guide you? `scripts/setup.sh --ask-ai` prints a text to copy into one. `scripts/doctor.sh` says what is wrong and what to do.
@@ -100,6 +100,7 @@ Rather have an AI assistant guide you? `scripts/setup.sh --ask-ai` prints a text
 | guide | for |
 |---|---|
 | [docs/GUIDE.md](docs/GUIDE.md) | everyone who uses it; also in the page, under your name, Guide |
+| [docs/DATABASE.md](docs/DATABASE.md) | SQLite or PostgreSQL, and how each person only gets their own data |
 | [docs/DEPLOY.md](docs/DEPLOY.md) | whoever installs and manages it: HTTPS, where data is and how to protect it, backups, new versions, moving |
 | [ADMIN_API.md](ADMIN_API.md), [API_HANDOFF.md](API_HANDOFF.md) | all admin commands; the API for programs |
 
@@ -153,6 +154,7 @@ programs, browser -> gateway (Python, one process) -> one llama-server per loade
 | `gateway/scheduler.py`, `resources.py`, `bookings.py` | the queue; pausing, memory and copies; bookings |
 | `gateway/auth.py`, `accounts.py` | sign-in, sessions, keys, sign-on; the database |
 | `gateway/media.py`, `extract.py` | files, pictures and speech; reading PDF and Word in a separate process |
+| `gateway/db.py`, `dbtool.py` | SQLite or PostgreSQL, the rules per person; moving, backup |
 | `gateway/history.py`, `safety.py`, `datainfo.py` | what is kept; how it is protected; the page Your data |
 | `gateway/welcome.py` | rules at the first use, the tour |
 | `gateway/talks.py` | messages between people |
@@ -195,6 +197,7 @@ a large one, a model can run in several **copies**. People can be put in **group
 
 - Accounts cannot read each other's chats, tasks, jobs, profiles or request text, and the admin cannot through the page or API either.
   Whoever can read the files on the server can read the database, so protect the machine itself.
+- With PostgreSQL, the database itself also keeps people apart: a query without a filter still gives only one's own and shared rows ([docs/DATABASE.md](docs/DATABASE.md)).
 - Keys, passwords and sessions are stored only as hashes. The browser session is a cookie that scripts cannot read.
 - Prompts and answers are not logged unless an admin switches that on; the Usage page then says so to everyone.
 - Files that people add are read in a separate process with limits. Pictures and sound only go to the models on this machine; addresses are never opened.
@@ -215,6 +218,7 @@ changing `HOST`: without HTTPS, passwords and keys travel unprotected. Set the p
 | `scripts/config.sh set KEY VALUE` | change a setting without the page |
 | `scripts/doctor.sh` | what is fine, what is not, and what to do |
 | `scripts/service.sh install` | start at boot and back up every night (cron, no root) |
+| `scripts/db.sh` | which database is used; make or use a PostgreSQL, and back |
 | `scripts/backup.sh` | back up accounts, chats and settings to `data/backups/`. Copy them to another disk too |
 | `scripts/restore.sh` | list the backups; `--test` checks the newest one without changing anything; `restore.sh NAME` puts one back |
 | `scripts/test.sh`, `scripts/test-ui.sh` | all tests, without a model and without touching the running server |

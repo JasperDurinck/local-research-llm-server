@@ -545,6 +545,11 @@ def stop(bid, status=None, note=None):
 
 def pause_for(model, why):
     """The admin unloaded the model by hand: do not load it again for the next input."""
+    with G.D.system():
+        _pause_for(model, why)
+
+
+def _pause_for(model, why):
     for bid in list(active):
         b = A.db().execute("SELECT * FROM batches WHERE id=?", (bid,)).fetchone()
         if b and (model is None or json.loads(b["task"]).get("model") in (None, model)):
@@ -587,6 +592,7 @@ async def _work(b):
 async def loop():
     """Starts batches: one per account at a time, oldest first. Interrupted ones go on where they were."""
     async def one(b):
+        G.D.who.set(b["account"])                    # this work is for this account, also in the database
         try:
             await _work(b)
         except asyncio.CancelledError:

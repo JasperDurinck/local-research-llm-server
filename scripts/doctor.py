@@ -5,6 +5,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "gateway"))
 import config as C
+import db as D
 import safety
 
 MARK = {"good": "ok  ", "info": "    ", "warn": "!   ", "bad": "BAD "}
@@ -13,6 +14,9 @@ MARK = {"good": "ok  ", "info": "    ", "warn": "!   ", "bad": "BAD "}
 def settings():
     """Access settings straight from the database, without creating one."""
     f = ROOT / "data/accounts.db"
+    if C.env().get("LLM_DB_URL"):
+        r = subprocess.run([str(ROOT / ".venv/bin/python"), "-c", "import json, accounts as A; print(json.dumps(A.settings()))"], cwd=ROOT / "gateway", capture_output=True, text=True)
+        return json.loads(r.stdout) if r.returncode == 0 else None
     if not f.exists():
         return None
     try:
@@ -98,7 +102,7 @@ def checks():
     if data.exists():
         s = settings()
         https = str((s or {}).get("sso", {}).get("public_url", "")).startswith("https://")
-        out.extend(x for x in safety.facts(ROOT, data, cfg.get("HOST", "127.0.0.1"), https, "SQLite: one file, data/accounts.db. Not encrypted by this program.", C.env().get("FILES_DIR"), s) if x["id"] not in ("models", "approval", "keys"))
+        out.extend(x for x in safety.facts(ROOT, data, cfg.get("HOST", "127.0.0.1"), https, D.kind(C.env().get("LLM_DB_URL")), C.env().get("FILES_DIR"), s) if x["id"] not in ("models", "approval", "keys"))
     return out
 
 

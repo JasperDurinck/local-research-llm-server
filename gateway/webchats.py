@@ -12,6 +12,7 @@ from starlette.routing import Route
 import accounts as A
 import admin as Adm
 import app as G
+import db as D
 
 MAX_PEOPLE = 50
 OURS = ("owner", "people", "archived")                   # added when a chat is read, not stored
@@ -52,6 +53,7 @@ def follows(me, owner, wid, cid):
     return p.get("by") if p.get("id") == cid else None
 
 
+@D.server
 def _forget(owner, wid):
     G.Media.forget_chat(owner, wid)
     for t in ("chat_people", "chat_archive"):
@@ -69,7 +71,7 @@ def forget_account(name):
             G.Media.move_chat(name, wid, heir)
             for p in ps[1:]:
                 db().execute("INSERT OR IGNORE INTO chat_people(owner, chat, account) VALUES(?,?,?)", (heir, wid, p))
-            db().execute("UPDATE OR IGNORE chat_archive SET owner=? WHERE owner=? AND chat=?", (heir, name, wid))
+            db().execute("UPDATE chat_archive SET owner=? WHERE owner=? AND chat=?", (heir, name, wid))
         _forget(name, wid)
     db().execute("DELETE FROM chat_people WHERE account=?", (name,))
     db().execute("DELETE FROM chat_archive WHERE account=? OR owner=?", (name, name))
@@ -150,7 +152,7 @@ async def person(request, acc, j):
         if len(people(owner, wid)) >= MAX_PEOPLE:
             raise ValueError(f"at most {MAX_PEOPLE} people in a chat")
         db().execute("INSERT OR IGNORE INTO chat_people(owner, chat, account) VALUES(?,?,?)", (owner, wid, who))
-    return {"people": people(owner, wid)}
+    return {"people": people(owner, wid) if may(me, owner, wid) else []}      # who left has nothing to do with it any more
 
 
 @Adm.handler(admin=False)

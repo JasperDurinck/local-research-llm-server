@@ -29,7 +29,7 @@ async def main():
         r = await browser("POST", "/v1/me/password", {"old": "nope", "new": "another password"}, ca, **web); ok(r.status_code == 403, "changing the password needs the old one")
         cb = cook(await browser("POST", "/v1/login", {"name": "ann", "password": "correct horse"})); r = await browser("POST", "/v1/me/password", {"old": "correct horse", "new": "another password"}, ca, **web)
         ok(r.status_code == 200 and (await browser("GET", "/v1/me", cookie=cb)).status_code == 401, "a new password ends other sessions")
-        raw_db = A.DB.read_bytes() + (A.DB.parent / "t.db-wal").read_bytes(); ok(KA.encode() not in raw_db and b"another password" not in raw_db and cook(r).split("=")[1].encode() not in raw_db, "no key, password or session in plain text in the database")
+        raw_db = stored(); ok(KA.encode() not in raw_db and b"another password" not in raw_db and cook(r).split("=")[1].encode() not in raw_db, "no key, password or session in plain text in the database")
 
         # isolation: everything ann owns, tried by bob and by an admin
         s, c = await call("POST", "/v1/chats", {"title": "private"}, KA); script[:] = ["secret answer"]; s, m = await call("POST", f"/v1/chats/{c['id']}/messages", {"content": "secret question"}, KA)
@@ -46,7 +46,7 @@ async def main():
             lists = json.dumps([await call("GET", p, key=k) for p in ("/v1/chats", "/v1/webchats", "/v1/tasks", "/v1/profiles", "/v1/jobs", "/v1/requests", "/v1/queue")]); ok("secret" not in lists and "private" not in lists, f"nor see it in lists ({who})")
         s, r = await call("GET", "/admin/requests"); ok(s == 200 and any(x["account"] == "ann" for x in r["requests"]) and "secret" not in json.dumps(r), "admin log has all accounts, without text")
         s, r = await call("GET", f"/v1/chats/{c['id']}", key=KA); ok(len(r["messages"]) == 2 and r["title"] == "private", "ann's chat is untouched")
-        await call("PUT", "/admin/settings", {"log_content": False}); await call("POST", "/v1/chat/completions", msg("not stored"), KA); ok(b"not stored" not in A.DB.read_bytes() + (A.DB.parent / "t.db-wal").read_bytes(), "text is not stored when logging text is off")
+        await call("PUT", "/admin/settings", {"log_content": False}); await call("POST", "/v1/chat/completions", msg("not stored"), KA); ok(b"not stored" not in stored(), "text is not stored when logging text is off")
         bad = [(p, s) for mth, p in [("GET", "/stats"), ("GET", "/admin/accounts"), ("GET", "/admin/settings"), ("GET", "/admin/machine"), ("GET", "/admin/usage"), ("GET", "/admin/requests"), ("GET", "/admin/manifest"), ("GET", "/admin/hub?q=x"),
                ("GET", "/admin/registration-token"), ("POST", "/admin/models"), ("DELETE", "/admin/models/x"), ("POST", "/admin/unload"), ("POST", "/admin/keepalive"), ("PATCH", "/admin/accounts/ann"), ("POST", "/admin/accounts/ann/rotate"), ("PUT", "/admin/machine")]
                for s, _ in [await call(mth, p, None if mth == "GET" else {}, KB)] if s != 403]; ok(not bad, "users get 403 on every admin endpoint", bad)

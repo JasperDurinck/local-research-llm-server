@@ -15,6 +15,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import config as C
+import db as D
 import guard as Gd
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -57,12 +58,19 @@ DEFAULT_SETTINGS = {"site_name": "", "site_text": "",      # what the page calls
 _db = None
 
 
+def db_url():
+    return C.env().get("LLM_DB_URL") or None
+
+
 def db():
     global _db
     if _db is None:
         DB.parent.mkdir(exist_ok=True)
-        _db = sqlite3.connect(DB, isolation_level=None, check_same_thread=False)   # autocommit; one event loop thread
-        _db.row_factory = sqlite3.Row
+        if db_url():
+            _db = D.Postgres(db_url())
+        else:
+            _db = sqlite3.connect(DB, isolation_level=None, check_same_thread=False)   # autocommit; one event loop thread
+            _db.row_factory = sqlite3.Row
         _db.executescript("""
             PRAGMA journal_mode=WAL;
             CREATE TABLE IF NOT EXISTS accounts(name TEXT PRIMARY KEY, role TEXT NOT NULL, key_hash TEXT UNIQUE NOT NULL,
@@ -126,7 +134,20 @@ def registration_token():
 
 
 # ---------- settings ----------
+_seen = (0, None)                                # the settings as read last, for a moment: with PostgreSQL every question is a trip
+
+
 def settings():
+    global _seen
+    if isinstance(_db, D.Postgres) and time.monotonic() - _seen[0] < 2:
+        return json.loads(_seen[1])
+    s = _settings()
+    if isinstance(_db, D.Postgres):
+        _seen = (time.monotonic(), json.dumps(s))
+    return s
+
+
+def _settings():
     out = dict(DEFAULT_SETTINGS)
     for r in db().execute("SELECT k, v FROM settings"):
         out[r["k"]] = json.loads(r["v"])
@@ -138,6 +159,8 @@ def settings():
 
 
 def set_settings(changes):
+    global _seen
+    _seen = (0, None)
     for k, v in changes.items():
         db().execute("INSERT INTO settings(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, json.dumps(v)))
     return settings()
@@ -620,7 +643,7 @@ def job_get(account, jid):
 
 
 def job_list(account, status=None, limit=200):
-    rows = db().execute("SELECT id, tag, status, error, created, started, finished FROM jobs WHERE account=? AND (? IS NULL OR status=?) "
+    rows = db().execute("SELECT id, tag, status, error, created, started, finished FROM jobs WHERE account=? AND (CAST(? AS TEXT) IS NULL OR status=?) "
                         "ORDER BY created DESC, rowid DESC LIMIT ?", (account, status, status, limit))
     return [dict(r) for r in rows]
 
@@ -684,7 +707,7 @@ def usage(by, days=30, account=None):
     """Totals per day, account, model or path."""
     if by not in ("day", "account", "model", "path"):
         raise ValueError("by must be day, account, model or path")
-    q = f"""SELECT {by} AS key, COUNT(*) AS requests, SUM(status<>200) AS errors, SUM(prompt_tokens) AS prompt_tokens,
+    q = f"""SELECT {by} AS key, COUNT(*) AS requests, SUM(CASE WHEN status<>200 THEN 1 ELSE 0 END) AS errors, SUM(prompt_tokens) AS prompt_tokens,
             SUM(cached_tokens) AS cached_tokens, SUM(output_tokens) AS output_tokens, SUM(compute_s) AS compute_s FROM requests WHERE t > ?"""
     a = [time.time() - days * 86400]
     if account is not None:

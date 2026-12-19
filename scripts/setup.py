@@ -19,8 +19,8 @@ def suggest(m):
     if s is not None and (ROOT / "data/config.json").exists():          # there is an installation already: suggest what it has now
         on = C.models().get(cfg.get("MODEL")) and cfg["MODEL"]
         return {"name": s.get("site_name", ""), "only_models": cfg.get("PAUSE_CPU") == "0" and cfg.get("LEAVE_FREE_GB") == "0", "gpu": cfg.get("DEVICE") == "gpu", "model": on or model, "accounts": {"closed": "invite", "open": "open"}.get(s["registration"], "approve"),
-                "chats": {"on": "always", "off": "never"}.get(s["history"]["mode"], "choice"), "rules": bool(s.get("terms", {}).get("enabled")), "show_data": bool(s.get("show_data")), "autostart": True, "port": int(cfg.get("GATEWAY_PORT", 8080))}
-    return {"name": "", "only_models": False, "gpu": bool(m["gpu"] and m["cuda"]), "model": model, "accounts": "approve", "chats": "choice", "rules": True, "show_data": True, "autostart": True, "port": free_port()}
+                "chats": {"on": "always", "off": "never"}.get(s["history"]["mode"], "choice"), "rules": bool(s.get("terms", {}).get("enabled")), "show_data": bool(s.get("show_data")), "autostart": True, "database": "own" if C.env().get("LLM_DB_URL") else "file", "port": int(cfg.get("GATEWAY_PORT", 8080))}
+    return {"name": "", "only_models": False, "gpu": bool(m["gpu"] and m["cuda"]), "model": model, "accounts": "approve", "chats": "choice", "rules": True, "show_data": True, "autostart": True, "database": "file", "port": free_port()}
 
 
 def free_port(start=8080):
@@ -81,6 +81,7 @@ ASK = {
     "rules": ("Let people agree to a few rules first?", "A standard text: research only, use your own judgement. You can change it.", YES),
     "show_data": ("Show people where their data is and how it is protected?", "Facts that the server checks itself, also what is not so good.", YES),
     "autostart": ("Start by itself when the machine starts, and make a backup every night?", "Uses your own crontab; no root.", YES),
+    "database": ("Database: file or own", "file: one file, nothing to install. own: a closed-off PostgreSQL in which each person only gets their own data; needs its programs (sudo apt install postgresql).", one_of("file", "own")),
     "port": ("Port of the page", "Only reachable on this machine.", _port)}
 
 
@@ -164,6 +165,9 @@ def carry_out(a, m):
         f.write(M.dumps(conf, access))
         f.flush()
         sh("scripts/manifest.sh", "apply", f.name)
+    if a["database"] == "own" and not C.env().get("LLM_DB_URL"):
+        SAY("\n   The database")
+        sh("scripts/db.sh", "create")
     if a["model"]:
         SAY("\n3. The model")
         sh("scripts/fetch.sh", a["model"])

@@ -11,6 +11,13 @@ import config as C
 C.FILE, C.ENV = TMP / "data" / "config.json", TMP / ".env"
 import accounts as A
 A.DB, A.REG_TOKEN_FILE = TMP / "data" / "t.db", TMP / "register_token"
+if os.environ.get("LLM_TEST_PG"):       # the same tests on PostgreSQL (scripts/test.sh --pg): a database of its own for each file
+    import psycopg
+    _n = f"t{os.getpid()}"
+    with psycopg.connect(os.environ["LLM_TEST_PG"], autocommit=True) as _c:
+        _c.execute(f"CREATE DATABASE {_n} OWNER llm")
+    _u = f"postgresql://llm@/{_n}?host=" + os.environ["LLM_TEST_PG"].split("host=")[1].split()[0]
+    A.db_url = lambda: _u
 import app as G
 import tools as T
 G.TASKS, G.RUNM = TMP / "tasks", TMP / "run"
@@ -93,7 +100,7 @@ T.httpx = type("H", (), {"AsyncClient": ToolClient, "HTTPError": httpx.HTTPError
 
 @contextlib.asynccontextmanager
 async def server():
-    A.db(); A.registration_token(); G.W.init(); G.Ag.init(); G.Web.init(); G.Media.init(); G.AL.init(); G.Talks.init(); G.B.init(); G.Tk.init(); A.set_settings({"registration": "open"})
+    G.tables(); A.registration_token(); A.set_settings({"registration": "open"})
     G.life_lock = asyncio.Lock()
     G.client = _Client(transport=httpx.MockTransport(backend), mounts={"all://fake": G.fake.Transport()})
     G.P.wake = asyncio.Event()
@@ -106,6 +113,13 @@ async def server():
         call.raw = c
         yield call
     w.cancel(); tl.cancel()
+
+
+def stored():
+    """Everything that is stored, as bytes."""
+    if A.db_url():
+        return "\n".join(str(tuple(r)) for (t,) in A.db().execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall() for r in A.db().execute(f"SELECT * FROM {t}").fetchall()).encode()
+    return A.DB.read_bytes() + (A.DB.parent / (A.DB.name + "-wal")).read_bytes()
 
 
 fails = []

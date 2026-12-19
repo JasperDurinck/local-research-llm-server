@@ -154,7 +154,8 @@ async def live(request):
             run = runs.get(key)
     if run:
         return StreamingResponse(run.follow(), media_type="text/event-stream", headers=HEAD)
-    kept = A.item_get(key[0], "live", key[1])
+    with G.D.acting(key[0]):                             # of someone else only if follows() said so, above
+        kept = A.item_get(key[0], "live", key[1])
     if not kept:
         return G._err(404, "no such answer: it was fetched already, or the server was restarted while it was written", "not_found")
     return Response("".join(map(sse, kept["events"])) + "data: [DONE]\n\n", media_type="text/event-stream", headers=HEAD)

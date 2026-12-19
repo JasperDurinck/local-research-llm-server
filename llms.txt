@@ -17,6 +17,7 @@ If you help someone who uses or manages this server, you usually cannot reach it
 
 - [docs/DEPLOY.md](docs/DEPLOY.md): installing, HTTPS, protecting data, backups, new versions. `scripts/setup.sh --ask-ai` and `scripts/doctor.sh --ask-ai` print texts that tell you about the machine
 - [ADMIN_API.md](ADMIN_API.md): all admin commands
+- [docs/DATABASE.md](docs/DATABASE.md): SQLite or PostgreSQL, isolation per person, moving
 - [README.md](README.md): what it is, installing, security, daily use
 - [docs/cluster.md](docs/cluster.md): sharing a machine, graphics cards, Slurm
 

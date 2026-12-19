@@ -8,6 +8,7 @@ start() {
   running && { echo "gateway already running (pid $(cat "$pidf"))"; return; }
   if ss -ltn | awk '{print $4}' | grep -q ":$GATEWAY_PORT\$"; then echo "port $GATEWAY_PORT is in use"; exit 1; fi
   mkdir -p "$ROOT/logs" "$ROOT/run"
+  [ ! -d "$ROOT/data/postgres" ] || "$ROOT/scripts/db.sh" start      # its own database, if it has one
   cd "$ROOT/gateway"
   setsid nohup "$PY" -m uvicorn app:app --host "$HOST" --port "$GATEWAY_PORT" \
     --no-access-log --timeout-keep-alive 75 --timeout-graceful-shutdown 3 > "$ROOT/logs/gateway.log" 2>&1 < /dev/null &

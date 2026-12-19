@@ -11,7 +11,7 @@ for f in ("config.env", "models.toml"): shutil.copy(src / f, root / f)
 def sh(*a): r = subprocess.run([str(root / "scripts" / a[0]), *a[1:]], capture_output=True, text=True); return r.returncode, r.stdout + r.stderr
 
 
-A.DB = root / "data/accounts.db"; A._db = None; G.W.init(); G.Ag.init(); G.Web.init(); G.Media.init()
+A.DB = root / "data/accounts.db"; A._db = None; A.db_url = lambda: None; G.W.init(); G.Ag.init(); G.Web.init(); G.Media.init()
 key = A.create("ann"); A.item_put("ann", "webchat", "c1", {"title": "first", "messages": []}); A.set_settings({"max_requests": 9}); (root / "data/config.json").write_text('{"config": {"THREADS": "2"}}'); (root / "tasks/ann").mkdir(parents=True); (root / "tasks/ann/t.json").write_text("{}")
 c, o = sh("restore.sh"); ok(c == 0 and "20" not in o.split("restore.sh")[0], "no backups yet", o); c, o = sh("restore.sh", "--test"); ok(c == 1 and "no backup" in o, "nothing to test", o)
 c, o = sh("backup.sh"); ok(c == 0, "a backup is made while the database is open", o); first = sorted(p.stem for p in (root / "data/backups").glob("*.db"))[0]

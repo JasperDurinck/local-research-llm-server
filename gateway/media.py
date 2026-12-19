@@ -24,6 +24,7 @@ from starlette.routing import Route
 import accounts as A
 import admin as Adm
 import app as G
+import db as D
 import policy as Pol
 
 KINDS = {"documents": "read documents", "images": "look at pictures", "transcribe": "speech to text", "speak": "text to speech"}
@@ -276,7 +277,8 @@ async def add(acc, name, data, chat=None, owner=None):
     if chat is not None and (not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", chat) or not G.Web.may(acc["name"], owner, chat)):
         raise ValueError("no such chat")
     owner = owner if chat else acc["name"]
-    used = db().execute("SELECT COALESCE(SUM(size), 0) FROM attachments WHERE account=?", (owner,)).fetchone()[0]
+    with D.system():                         # in a shared chat the files count for its owner, also those this person cannot see
+        used = db().execute("SELECT COALESCE(SUM(size), 0) FROM attachments WHERE account=?", (owner,)).fetchone()[0]
     pic = data[:3] == b"\xff\xd8\xff" or data[:8] == b"\x89PNG\r\n\x1a\n"
     need(acc, "images" if pic else "documents")
     if pic:

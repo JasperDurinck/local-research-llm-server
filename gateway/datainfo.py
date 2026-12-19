@@ -10,6 +10,7 @@ import accounts as A
 import admin as Adm
 import app as G
 import config as C
+import db as D
 import live
 import policy as Pol
 import projects as P
@@ -57,7 +58,7 @@ def facts(acc):
 
 def protection():
     s = A.settings()
-    return safety.facts(C.ROOT, A.DB.parent, C.config().get("HOST", "127.0.0.1"), s["sso"].get("public_url", "").startswith("https://"), "SQLite: one file in the folder of this server. This program does not encrypt it.", G.Media.files_dir(), s)
+    return safety.facts(C.ROOT, A.DB.parent, C.config().get("HOST", "127.0.0.1"), s["sso"].get("public_url", "").startswith("https://"), D.kind(A.db_url()), G.Media.files_dir(), s)
 
 
 @Adm.handler(admin=False)
