@@ -11,8 +11,8 @@ headers = {"Authorization": f"Bearer {key}"}
 # structured output: the server constrains generation to this JSON schema
 schema = {"type": "object", "additionalProperties": False, "required": ["pathogen", "drug", "site"],
           "properties": {"pathogen": {"type": "string"}, "drug": {"type": "string"},
-                         "site": {"enum": ["hospital_A", "hospital_B", None]}}}
-body = {"messages": [{"role": "user", "content": "As JSON: how likely is cipro resistance in E. coli at hospital B?"}],
+                         "site": {"enum": ["lab_A", "lab_B", None]}}}
+body = {"messages": [{"role": "user", "content": "As JSON: how likely is cipro resistance in E. coli at lab B?"}],
         "max_tokens": 80, "temperature": 0, "chat_template_kwargs": {"enable_thinking": False},
         "response_format": {"type": "json_schema", "json_schema": {"name": "query", "strict": True, "schema": schema}}}
 r = requests.post(url, headers=headers, json=body, timeout=600)

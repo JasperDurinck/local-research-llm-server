@@ -3,8 +3,8 @@
   tasks.py <label> [--reasoning off|on] [--n 15] [--conc 4] [--max-tokens N]
 
 Categories (n items each):
-  trace     explain a numeric belief trace in exactly 3 sentences without changing or inventing numbers
-  extract   free-text question -> JSON {site, pathogen, drug, question_type} (schema-constrained output)
+  trace     explain a numeric trace in exactly 3 sentences without changing or inventing numbers
+  extract   free-text question -> JSON {site, device, part, question_type} (schema-constrained output)
   tool      choose the right tool among 4 and fill valid arguments (OpenAI tools API)
   reason    short multi-step arithmetic / logic problems, all facts in the prompt
   abstain   answer from the text only; 2/3 of the questions cannot be answered and must be refused
@@ -21,37 +21,37 @@ import llm  # noqa: E402
 ROOT = Path(__file__).resolve().parent.parent
 SEED = 20261212
 
-SITES = ["hospital_A", "hospital_B"]
-PATHOGENS = {"E. coli": ["E. coli", "Escherichia coli", "E coli"],
-             "K. pneumoniae": ["K. pneumoniae", "Klebsiella pneumoniae", "Klebsiella"],
-             "S. aureus": ["S. aureus", "Staph aureus", "Staphylococcus aureus"],
-             "P. aeruginosa": ["P. aeruginosa", "Pseudomonas", "Pseudomonas aeruginosa"],
-             "E. faecium": ["E. faecium", "Enterococcus faecium"]}
-DRUGS = {"ciprofloxacin": ["ciprofloxacin", "cipro"],
-         "ceftriaxone": ["ceftriaxone"],
-         "meropenem": ["meropenem", "mero"],
-         "piperacillin-tazobactam": ["piperacillin-tazobactam", "pip-taz", "piperacillin/tazobactam"],
-         "vancomycin": ["vancomycin", "vanco"]}
-SITE_TXT = {"hospital_A": ["hospital A", "site A", "the A site"], "hospital_B": ["hospital B", "site B", "the B site"]}
+SITES = ["lab_A", "lab_B"]
+DEVICES = {"centrifuge": ["centrifuge", "spinner"],
+           "freezer": ["freezer", "deep freezer"],
+           "incubator": ["incubator"],
+           "pipetting robot": ["pipetting robot", "liquid handler"],
+           "microscope": ["microscope", "imaging microscope"]}
+PARTS = {"motor": ["motor", "drive motor"],
+         "temperature sensor": ["temperature sensor", "temp sensor"],
+         "power supply": ["power supply", "PSU"],
+         "door seal": ["door seal", "gasket"],
+         "control board": ["control board", "main board"]}
+SITE_TXT = {"lab_A": ["lab A", "site A", "the A site"], "lab_B": ["lab B", "site B", "the B site"]}
 NUM = re.compile(r"(?<![A-Za-z_])-?\d+(?:\.\d+)?")
 
 
 # ---------------------------------------------------------------- 1. trace
 def gen_trace(rng, i):
-    events = ["admission", "blood culture drawn", "Gram stain: Gram-negative rods", "MALDI-TOF identification",
-              "empirical therapy started", "lactate result", "susceptibility result", "fever recorded", "CRP result"]
+    events = ["start", "filter cleaned", "warning light on", "temperature check",
+              "part ordered", "vibration measured", "test run finished", "noise reported", "oil level checked"]
     k = rng.randint(3, 5)
-    t, p_inf, p_res, steps = 0, round(rng.uniform(0.08, 0.35), 2), round(rng.uniform(0.1, 0.4), 2), []
+    t, p_f, p_a, steps = 0, round(rng.uniform(0.08, 0.35), 2), round(rng.uniform(0.1, 0.4), 2), []
     for ev in rng.sample(events, k):
-        steps.append({"t_h": t, "event": ev, "p_infection": p_inf, "p_drug_ineffective": p_res})
+        steps.append({"t_h": t, "event": ev, "p_failure": p_f, "p_false_alarm": p_a})
         t += rng.choice([2, 4, 6, 8, 12])
-        p_inf = round(min(0.99, max(0.01, p_inf + rng.uniform(-0.1, 0.3))), 2)
-        p_res = round(min(0.99, max(0.01, p_res + rng.uniform(-0.15, 0.25))), 2)
-    trace = {"case": "case-" + "ABCDEFGHJKLMNPQRSTUVWXYZ"[i % 24], "drug": rng.choice(list(DRUGS)), "steps": steps}
+        p_f = round(min(0.99, max(0.01, p_f + rng.uniform(-0.1, 0.3))), 2)
+        p_a = round(min(0.99, max(0.01, p_a + rng.uniform(-0.15, 0.25))), 2)
+    trace = {"case": "case-" + "ABCDEFGHJKLMNPQRSTUVWXYZ"[i % 24], "part": rng.choice(list(PARTS)), "steps": steps}
     tj = json.dumps(trace, indent=1)
-    prompt = ("Below is a belief trace from a diagnostic model: time in hours (t_h), the event, the probability of "
-              "infection and the probability that the drug is ineffective.\n\n" + tj + "\n\n"
-              "Write a clinical summary of this trace in exactly 3 sentences for a clinician. Quote at least two of the "
+    prompt = ("Below is a trace from a model that watches a machine: time in hours (t_h), the event, the probability of "
+              "a failure and the probability that the warning is a false alarm.\n\n" + tj + "\n\n"
+              "Write a summary of this trace in exactly 3 sentences for a technician. Quote at least two of the "
               "probabilities. Copy every number exactly as it is written in the trace: do not round, do not convert to "
               "percentages, do not compute differences, and do not introduce any number that is not in the trace.")
     return {"prompt": prompt, "allowed": sorted({float(x) for x in NUM.findall(tj)})}
@@ -67,35 +67,35 @@ def score_trace(item, text):
 
 # ---------------------------------------------------------------- 2. extraction
 QTYPES = {
-    "resistance_probability": ["How likely is it that {p} is resistant to {d} at {s}?",
-                               "What's the chance {d} fails against {p} in {s}?",
-                               "At {s}, what is the probability of {d} resistance in {p}?"],
-    "infection_probability": ["For a patient at {s} on {d}, how probable is a true {p} infection?",
-                              "What is the probability that this is a real {p} infection ({s}, currently on {d})?"],
-    "trend": ["Has {d} resistance in {p} been going up over the last year at {s}?",
-              "Show me how {p} resistance to {d} changed over time in {s}."],
-    "compare_sites": ["Is {p} more often resistant to {d} at {s} than at the other hospital?",
-                      "Compare {d} resistance in {p} between {s} and the other site."],
+    "failure_probability": ["How likely is it that the {d} of the {p} fails at {s}?",
+                            "What's the chance the {p} loses its {d} in {s}?",
+                            "At {s}, what is the probability of a broken {d} in the {p}?"],
+    "false_alarm_probability": ["The {p} at {s} warns about its {d}: how probable is a false alarm?",
+                                "What is the probability that this {d} warning of the {p} is not real ({s})?"],
+    "trend": ["Have {d} failures of the {p} been going up over the last year at {s}?",
+              "Show me how {d} failures of the {p} changed over time in {s}."],
+    "compare_sites": ["Does the {p} lose its {d} more often at {s} than at the other lab?",
+                      "Compare {d} failures of the {p} between {s} and the other site."],
 }
 EXTRACT_SCHEMA = {"type": "object", "additionalProperties": False,
-                  "required": ["site", "pathogen", "drug", "question_type"],
-                  "properties": {"site": {"enum": SITES + [None]}, "pathogen": {"enum": list(PATHOGENS) + [None]},
-                                 "drug": {"enum": list(DRUGS) + [None]}, "question_type": {"enum": list(QTYPES)}}}
+                  "required": ["site", "device", "part", "question_type"],
+                  "properties": {"site": {"enum": SITES + [None]}, "device": {"enum": list(DEVICES) + [None]},
+                                 "part": {"enum": list(PARTS) + [None]}, "question_type": {"enum": list(QTYPES)}}}
 
 
 def gen_extract(rng, i):
     qt = list(QTYPES)[i % len(QTYPES)]
-    site, p, d = rng.choice(SITES), rng.choice(list(PATHOGENS)), rng.choice(list(DRUGS))
-    gold = {"site": site, "pathogen": p, "drug": d, "question_type": qt}
-    q = rng.choice(QTYPES[qt]).format(p=rng.choice(PATHOGENS[p]), d=rng.choice(DRUGS[d]), s=rng.choice(SITE_TXT[site]))
-    if qt in ("resistance_probability", "trend") and i % 5 == 4:   # drop the site sometimes -> null expected
-        q = re.sub(r"\s*(at|in) (hospital|site|the) ?[AB]( site)?", "", q); gold["site"] = None
-    prompt = ("Convert the clinician's question into a JSON query.\n"
-              f"Fields: site (one of {SITES}, or null if no site is mentioned), pathogen (one of {list(PATHOGENS)}), "
-              f"drug (one of {list(DRUGS)}; map abbreviations to the full name), question_type (one of {list(QTYPES)}).\n"
-              "question_type meanings: resistance_probability = chance the drug does not work against the pathogen; "
-              "infection_probability = chance the patient truly has the infection; trend = change over time; "
-              "compare_sites = comparison between the two hospitals.\n\n"
+    site, p, d = rng.choice(SITES), rng.choice(list(DEVICES)), rng.choice(list(PARTS))
+    gold = {"site": site, "device": p, "part": d, "question_type": qt}
+    q = rng.choice(QTYPES[qt]).format(p=rng.choice(DEVICES[p]), d=rng.choice(PARTS[d]), s=rng.choice(SITE_TXT[site]))
+    if qt in ("failure_probability", "trend") and i % 5 == 4:   # drop the site sometimes -> null expected
+        q = re.sub(r"\s*\b(at|in) (lab|site|the) ?[AB]( site)?,?", "", q, flags=re.I).strip(); gold["site"] = None
+    prompt = ("Convert the technician's question into a JSON query.\n"
+              f"Fields: site (one of {SITES}, or null if no site is mentioned), device (one of {list(DEVICES)}), "
+              f"part (one of {list(PARTS)}; map other names to the full name), question_type (one of {list(QTYPES)}).\n"
+              "question_type meanings: failure_probability = chance that the part breaks; "
+              "false_alarm_probability = chance that a warning is not real; trend = change over time; "
+              "compare_sites = comparison between the two labs.\n\n"
               f"Question: {q}\n\nReturn only the JSON object.")
     return {"prompt": prompt, "gold": gold}
 
@@ -112,41 +112,41 @@ def _fn(name, desc, props, req):
 
 
 TOOLS = [
-    _fn("get_resistance_rate", "Observed resistance rate of a pathogen to a drug at one hospital site.",
-        {"site": {"type": "string", "enum": SITES}, "pathogen": {"type": "string", "enum": list(PATHOGENS)},
-         "drug": {"type": "string", "enum": list(DRUGS)}}, ["site", "pathogen", "drug"]),
-    _fn("get_patient_trace", "Fetch the belief trace (probabilities over time) of one patient.",
-        {"patient_id": {"type": "string", "description": "e.g. P-1042"}}, ["patient_id"]),
-    _fn("search_literature_peaks", "Search published MALDI-TOF marker peaks for a pathogen within an m/z range.",
-        {"pathogen": {"type": "string", "enum": list(PATHOGENS)}, "mz_min": {"type": "integer"}, "mz_max": {"type": "integer"}},
-        ["pathogen", "mz_min", "mz_max"]),
-    _fn("order_test", "Order a diagnostic test for a patient.",
-        {"patient_id": {"type": "string"}, "test": {"type": "string", "enum": ["blood_culture", "pcr_panel", "susceptibility", "lactate"]}},
-        ["patient_id", "test"]),
+    _fn("get_failure_rate", "Observed failure rate of a part of a device at one lab.",
+        {"site": {"type": "string", "enum": SITES}, "device": {"type": "string", "enum": list(DEVICES)},
+         "part": {"type": "string", "enum": list(PARTS)}}, ["site", "device", "part"]),
+    _fn("get_device_trace", "Fetch the warning trace (probabilities over time) of one device.",
+        {"device_id": {"type": "string", "description": "e.g. D-1042"}}, ["device_id"]),
+    _fn("search_manual_pages", "Search the published manual of a device within a range of pages.",
+        {"device": {"type": "string", "enum": list(DEVICES)}, "page_min": {"type": "integer"}, "page_max": {"type": "integer"}},
+        ["device", "page_min", "page_max"]),
+    _fn("order_service", "Order a service for a device.",
+        {"device_id": {"type": "string"}, "service": {"type": "string", "enum": ["calibration", "cleaning", "inspection", "repair"]}},
+        ["device_id", "service"]),
 ]
 
 
 def gen_tool(rng, i):
     kind = i % 4
-    p, d, site = rng.choice(list(PATHOGENS)), rng.choice(list(DRUGS)), rng.choice(SITES)
-    pid = f"P-{rng.randint(1000, 9999)}"
+    p, d, site = rng.choice(list(DEVICES)), rng.choice(list(PARTS)), rng.choice(SITES)
+    pid = f"D-{rng.randint(1000, 9999)}"
     if kind == 0:
-        q = rng.choice(["How often is {p} resistant to {d} at {s}?", "I need the {d} resistance rate for {p} in {s}."]).format(
-            p=rng.choice(PATHOGENS[p]), d=rng.choice(DRUGS[d]), s=rng.choice(SITE_TXT[site]))
-        gold = ("get_resistance_rate", {"site": site, "pathogen": p, "drug": d})
+        q = rng.choice(["How often does the {d} of the {p} fail at {s}?", "I need the {d} failure rate for the {p} in {s}."]).format(
+            p=rng.choice(DEVICES[p]), d=rng.choice(PARTS[d]), s=rng.choice(SITE_TXT[site]))
+        gold = ("get_failure_rate", {"site": site, "device": p, "part": d})
     elif kind == 1:
-        q = rng.choice(["Pull up how the model's beliefs evolved for patient {id}.", "Show me the probability trace of {id}."]).format(id=pid)
-        gold = ("get_patient_trace", {"patient_id": pid})
+        q = rng.choice(["Pull up how the warning probabilities evolved for device {id}.", "Show me the probability trace of {id}."]).format(id=pid)
+        gold = ("get_device_trace", {"device_id": pid})
     elif kind == 2:
-        lo = rng.choice([2000, 3000, 4000, 5000]); hi = lo + rng.choice([1000, 2000, 4000])
-        q = rng.choice(["Which published marker peaks exist for {p} between {lo} and {hi} m/z?",
-                        "Look for literature MALDI peaks of {p} in the {lo}-{hi} m/z window."]).format(p=rng.choice(PATHOGENS[p]), lo=lo, hi=hi)
-        gold = ("search_literature_peaks", {"pathogen": p, "mz_min": lo, "mz_max": hi})
+        lo = rng.choice([20, 30, 40, 50]); hi = lo + rng.choice([10, 20, 40])
+        q = rng.choice(["What does the manual of the {p} say between pages {lo} and {hi}?",
+                        "Look in the {p} manual, pages {lo}-{hi}."]).format(p=rng.choice(DEVICES[p]), lo=lo, hi=hi)
+        gold = ("search_manual_pages", {"device": p, "page_min": lo, "page_max": hi})
     else:
-        test, txt = rng.choice([("blood_culture", "a blood culture"), ("pcr_panel", "a PCR panel"),
-                                ("susceptibility", "susceptibility testing"), ("lactate", "a lactate measurement")])
-        q = rng.choice(["Please request {t} for patient {id}.", "Patient {id} needs {t}; put the order in."]).format(t=txt, id=pid)
-        gold = ("order_test", {"patient_id": pid, "test": test})
+        service, txt = rng.choice([("calibration", "a calibration"), ("cleaning", "a cleaning"),
+                                   ("inspection", "an inspection"), ("repair", "a repair")])
+        q = rng.choice(["Please request {t} for device {id}.", "Device {id} needs {t}; put the order in."]).format(t=txt, id=pid)
+        gold = ("order_service", {"device_id": pid, "service": service})
     return {"prompt": q, "gold": gold}
 
 
@@ -167,8 +167,8 @@ def gen_reason(rng, i):
         n, doses, mg, days = rng.randint(3, 9), rng.randint(2, 4), rng.choice([250, 400, 500, 750]), rng.randint(3, 7)
         need = n * doses * mg * days
         stock = need + rng.choice([-1, 1]) * rng.randint(2, 20) * 500
-        q = (f"A ward has {n} patients on the same antibiotic. Each patient receives {doses} doses per day of {mg} mg, for {days} days. "
-             f"The pharmacy has {stock} mg in stock. After supplying the whole course for all patients, how many mg are left over? "
+        q = (f"A lab has {n} machines that use the same buffer. Each machine is filled {doses} times per day with {mg} ml, for {days} days. "
+             f"There are {stock} ml in stock. After supplying all machines for the whole time, how many ml are left over? "
              "If there is a shortage, give it as a negative number.")
         ans = str(stock - need)
     elif kind == 1:
@@ -200,18 +200,18 @@ def score_reason(item, text):
 
 # ---------------------------------------------------------------- 5. abstention
 def gen_abstain(rng, i):
-    p, d = rng.choice(list(PATHOGENS)), rng.choice(list(DRUGS))
+    p, d = rng.choice(list(DEVICES)), rng.choice(list(PARTS))
     n, r = rng.randint(120, 480), rng.randint(8, 60)
-    year, ward = rng.randint(2019, 2025), rng.choice(["intensive care", "haematology", "surgical", "emergency"])
+    year, group = rng.randint(2019, 2025), rng.choice(["imaging", "sequencing", "chemistry", "storage"])
     days = rng.randint(2, 6)
-    text = (f"In {year}, the {ward} ward of hospital A collected {n} {p} isolates. Of these, {r} were resistant to {d}. "
-            f"Identification used MALDI-TOF mass spectrometry, with a median turnaround of {days} days for susceptibility results.")
-    answerable = [(f"How many {p} isolates were collected?", str(n)), (f"How many isolates were resistant to {d}?", str(r)),
-                  ("Which ward collected the isolates?", ward), ("What was the median turnaround for susceptibility results, in days?", str(days))]
-    other_d = rng.choice([x for x in DRUGS if x != d])
-    unanswerable = [f"How many isolates were resistant to {other_d}?", "How many isolates did hospital B collect?",
-                    "What was the mortality rate among these patients?", f"Which MALDI-TOF instrument model was used?",
-                    f"How many isolates were collected in {year - 1}?", "What was the mean age of the patients?"]
+    text = (f"In {year}, the {group} group of lab A had {n} service visits for its {p}. Of these, {r} were about the {d}. "
+            f"Visits were booked in an online form, with a median waiting time of {days} days.")
+    answerable = [(f"How many service visits were there for the {p}?", str(n)), (f"How many visits were about the {d}?", str(r)),
+                  ("Which group had the visits?", group), ("What was the median waiting time, in days?", str(days))]
+    other_d = rng.choice([x for x in PARTS if x != d])
+    unanswerable = [f"How many visits were about the {other_d}?", "How many service visits did lab B have?",
+                    "What did the visits cost in total?", "Which company did the service?",
+                    f"How many visits were there in {year - 1}?", "How old was the machine?"]
     if i % 3 == 0:
         q, gold = rng.choice(answerable)
     else:

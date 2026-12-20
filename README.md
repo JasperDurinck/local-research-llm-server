@@ -226,3 +226,8 @@ changing `HOST`: without HTTPS, passwords and keys travel unprotected. Set the p
 | `scripts/test.sh`, `scripts/test-ui.sh` | all tests, without a model and without touching the running server |
 
 The full API is in [API_HANDOFF.md](API_HANDOFF.md), also served at `/v1/help`.
+
+## Licence
+
+[MIT](LICENSE). The models and [llama.cpp](https://github.com/ggml-org/llama.cpp) are not part of this repository and have their own licences; `models.toml` names the one of each model.
+Found a security problem? Please report it privately (on GitHub: Security, Report a vulnerability), not in a public issue.

@@ -15,13 +15,13 @@ obj = llm.chat([{"role": "user", "content": "Extract as JSON: 'The E. coli isola
 print("json:", obj, f"{time.time()-t:.1f}s"); assert set(obj) == {"pathogen", "drug", "resistant"} and obj["resistant"] is True
 
 t = time.time()
-tools = [{"type": "function", "function": {"name": "get_patient_trace", "description": "Fetch the belief trace of one patient.",
-          "parameters": {"type": "object", "properties": {"patient_id": {"type": "string"}}, "required": ["patient_id"]}}},
+tools = [{"type": "function", "function": {"name": "get_device_trace", "description": "Fetch the warning trace of one device.",
+          "parameters": {"type": "object", "properties": {"device_id": {"type": "string"}}, "required": ["device_id"]}}},
          {"type": "function", "function": {"name": "get_weather", "description": "Weather for a city.",
           "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}]
-call = llm.chat([{"role": "user", "content": "Show me the belief trace of patient P-1042."}], tools=tools, max_tokens=96)
+call = llm.chat([{"role": "user", "content": "Show me the warning trace of device D-1042."}], tools=tools, max_tokens=96)
 print("tool:", call, f"{time.time()-t:.1f}s")
-assert call["tool_calls"] and call["tool_calls"][0] == {"name": "get_patient_trace", "arguments": {"patient_id": "P-1042"}}
+assert call["tool_calls"] and call["tool_calls"][0] == {"name": "get_device_trace", "arguments": {"device_id": "D-1042"}}
 
 t = time.time()
 r = llm.chat_raw([{"role": "user", "content": "Is 91 prime? Answer yes or no."}], reasoning=True, max_tokens=400)
