@@ -268,7 +268,7 @@ SEE = {
     "shared_chats": f"account={ME} OR {IN('project', 'my_projects')}",
     "chat_people": f"owner={ME} OR account={ME} OR {IN("owner || '/' || chat", 'my_chats')}", "chat_archive": f"account={ME} OR owner={ME}",
     "agents": IN("id", "my_agents"), "agent_people": IN("agent", "my_agents"), "agent_notes": IN("agent", "my_agents"), "agent_calls": IN("agent", "my_agents"), "agent_memory": f"account={ME}",
-    "attachments": f"account={ME} OR {IN(ON('chat'), 'my_chats')}", "attachment_images": "attachment IN (SELECT id FROM attachments)",
+    "attachments": f"account={ME} OR {IN(ON('chat'), 'my_chats')}", "attachment_images": "attachment IN (SELECT id FROM attachments)", "attachment_texts": "attachment IN (SELECT id FROM attachments)",
     "talks": f"{IN('id', 'my_talks')} OR {ME} = ANY(string_to_array(pair, '|'))", "talk_people": IN("talk", "my_talks"), "talk_messages": IN("talk", "my_talks"), "talk_blocks": f"account={ME} OR blocked={ME}",
 }
 # without people's content: names, rights, settings, hashes of keys, bookings, the log of admins

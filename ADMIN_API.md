@@ -33,7 +33,7 @@ passwords, keys or secrets in a call (write `"env:NAME"` and say that NAME goes 
 | `PUT /admin/settings {"tool_max_s": 600}` | the longest time limit a tool may have, 5 to 3600 seconds |
 | `GET /admin/log?limit=200&q=text` | what admins changed, newest first; kept for `admin_log_days` |
 | `GET /admin/media` | files and speech: what is on, what works here, which models could be downloaded for it |
-| `PUT /admin/settings {"media": {"documents": true, "images": false, "transcribe": false, "speak": false}}` | switch them; also `transcribe_model`, `speak_model` (empty = the first that can; `fake` for testing), `voice`, `max_mb`, `max_pages`. Explained in docs/MEDIA.md |
+| `PUT /admin/settings {"media": {"documents": true, "images": false, "transcribe": false, "speak": false}}` | switch them; also `transcribe_model`, `speak_model` (empty = the first that can; `fake` for testing), `reader_model` (reads pictures and scans for models that cannot see; empty = off), `reader_prompt` (empty = the usual), `voice`, `max_mb`, `max_pages`. Explained in docs/MEDIA.md |
 | `GET /admin/models` | catalogue: on disk, loaded, settings |
 | `POST /admin/models {"name", "repo", "file", "mmproj"?, "can"?, "download": true}` | add a GGUF file from Hugging Face and download it; `mmproj`: its second file for pictures or sound, with `can`: `["image"]`, `["transcribe"]` or `["speak"]` |
 | `GET /admin/hub?q=text` or `?repo=owner/name` | search Hugging Face / list the files of a repository |

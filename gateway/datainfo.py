@@ -25,7 +25,7 @@ def facts(acc):
     me_only, h = "you", s["history"]
     keep = [
         {"what": "Chats", "long": {"off": "not stored", "on": "", "choice": ""}[h["mode"]] or ("until you delete them" if not h["days"] else f"until nobody used them for {h['days']} days, or you delete them"), "who": "you, and the people you share a chat with"},
-        *([{"what": "Temporary chats", "long": "never stored: only in your browser, until you close the page", "who": "only you"}] if h["mode"] != "on" else []),
+        *([{"what": "Temporary chats", "long": "never stored: only in your browser, until you close the page" + ("; text that a model read from your pictures stays in the memory of the server for at most two hours after the last use" if G.Media.reader() else ""), "who": "only you"}] if h["mode"] != "on" else []),
         {"what": "Files you add to a chat: the text of documents, and pictures", "long": "with the chat; at most a day if they are in no chat", "who": "you, and the people you share the chat with"},
         {"what": "Projects: files, results and instructions", "long": "until they are deleted; a file keeps its last 20 versions", "who": "the members of the project"},
         {"what": "Agents: instructions, notes and people", "long": "until they are deleted; a list of which tools were used, by whom and when, as long as the request log", "who": "the people of the agent; the list of used tools: its owner"},

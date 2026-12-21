@@ -31,7 +31,8 @@ If something is not in the text, write: not given."
 
 ## Files, pictures and speech
 
-Drag a file into the window, or use the paper clip. You see only what your server can do. Of a document only the text is kept. A picture needs a model that can look at pictures.
+Drag a file into the window, or use the paper clip. You see only what your server can do. Of a document only the text is kept. A picture needs a model that can look at pictures,
+or your admin lets another model read it first: then click **Check what was read**, because it can misread numbers.
 More: [Files and speech](MEDIA.md).
 
 ## Agents

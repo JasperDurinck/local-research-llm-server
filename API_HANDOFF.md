@@ -214,6 +214,7 @@ Send PDF, Word, text files and pictures with a question, turn speech into text a
 
 In a chat request, a compact request, a job or a batch. The text is in no log, and an answer that nobody waited for is not kept. Of jobs and batches the input is erased as soon as its answer is there, and the
 rest goes after a day: fetch the results in time. It has no effect if the admin chose that everything is kept (`GET /v1/me`, `history`: `on`). `POST /v1/attachments?keep=0` says what is in a file without storing it.
+Text that the reader model took from a picture or scan in the request stays in memory for two hours after the last use, never on disk ([docs/MEDIA.md](docs/MEDIA.md)).
 
 ## Messages between people
 

@@ -153,7 +153,7 @@ programs, browser -> gateway (Python, one process) -> one llama-server per loade
 | `gateway/tasks.py` | the same question for many inputs, batches, reading the shared part once |
 | `gateway/scheduler.py`, `resources.py`, `bookings.py` | the queue; pausing, memory and copies; bookings |
 | `gateway/auth.py`, `accounts.py` | sign-in, sessions, keys, sign-on; the database |
-| `gateway/media.py`, `extract.py` | files, pictures and speech; reading PDF and Word in a separate process |
+| `gateway/media.py`, `extract.py` | files, pictures and speech; a model that reads for models that cannot see; reading PDF and Word in a separate process |
 | `gateway/agenda.py` | the calendar: closed times, computing power, what is planned |
 | `gateway/storage.py` | the page Storage: database, backups, restarting |
 | `gateway/db.py`, `dbtool.py` | SQLite or PostgreSQL, the rules per person; moving, backup |

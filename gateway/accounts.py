@@ -39,6 +39,7 @@ DEFAULT_SETTINGS = {"site_name": "", "site_text": "",      # what the page calls
                     "log_days": 90, "log_content": False,      # request log: keep this long; also store prompts and answers?
                     # files and speech (media.py): four switches, the models for speech ("" = the first that can), and limits
                     "media": {"documents": False, "images": False, "transcribe": False, "speak": False, "transcribe_model": "", "speak_model": "", "voice": "",
+                              "reader_model": "", "reader_prompt": "",      # reads pictures and scans for models that cannot see ("" = off); what it is asked ("" = the usual)
                               "max_mb": 20, "max_pages": 200},
                     "agent_can": {"memory": True, "notes": True, "share": True, "keys": True},      # what agents may do at all (agents.py)
                     # page Command line for people who are not admins (cli.py): off at first; which areas; may the text for an assistant hold

@@ -21,12 +21,29 @@ what is missing. For trying it all without a real model: choose `fake` there, an
 - If you switch to a model that cannot look at pictures, the chat goes on and that model is told that there was a picture.
 - On a processor without a graphics card, looking at a picture takes much longer than reading text. Later questions about the same
   picture are quick.
+- **Models that only know text** can work with pictures and scans too, if the admin chose a model that reads for them (below). It reads as soon as you add the
+  file. **Check what was read** shows the picture next to the text: correct it there, or have it read again.
 - An agent with its own model opens with that model, so an agent for pictures always has one that can see.
+
+## A model that reads for the others
+
+Settings, Files and speech, "Reading for models that cannot see". Off at first. The model you choose turns each picture or scanned page into text, once; the chat
+model gets that text and is told that it can contain mistakes. Nobody needs to be allowed to chat with the reader itself.
+
+- **Which model:** a general one that can see, such as `qwen3.5-2b`, or a small one made for reading documents, such as `paddleocr-vl-1.8`.
+- **It makes mistakes without saying so.** In a test with made-up pages, normal text and forms came out right even from bad scans, but in blurry dense
+  tables a part of the numbers was wrong, and once a page was cut off after its title. So check numbers that matter against the picture.
+- It takes its turn in the queue like every other request, counts for the account that asks, and may have to be loaded first. On a processor a page takes
+  minutes rather than seconds.
+- Filters for personal data see the text that was read. So with a reader, pictures can be used while a filter for questions is active, by models that cannot see.
+- Other special readers, for example a Python program for tables, fit better as a tool: [TOOLS.md](TOOLS.md).
 
 ## What is kept
 
 - Of a document: its text, and pictures of scanned pages. The file itself is not kept. Click a file in the chat to see exactly what the model gets.
-- Files of a temporary chat are never stored: they stay in the page and go along with each question. An admin can keep pictures in a folder of their own (`FILES_DIR`).
+- What was read from a picture or scan is kept with the file, also your corrections, and deleted with it.
+- Files of a temporary chat are never stored: they stay in the page and go along with each question. What was read from them stays in the memory of the server for two hours after the last use, so
+  that the next question does not have to wait again. An admin can keep pictures in a folder of their own (`FILES_DIR`).
 - Files belong to their chat: people you share it with can see them, and they are deleted with it. Files in no chat go after a day.
 - Recordings and spoken answers are never stored. The request log never holds pictures. If the admin lets it store questions and
   answers (off at first, and the Usage page tells everyone), the text of documents is part of the question.
@@ -67,11 +84,22 @@ curl -s http://127.0.0.1:8080/v1/chat/completions -H "Authorization: Bearer $KEY
 | `POST /v1/attachments?name=report.pdf` | the bytes of the file as body; the answer gives `id`, `pages`, `scanned_pages`, `estimated_tokens` |
 | `GET /v1/attachments`, `GET` / `DELETE /v1/attachments/{id}` | my files; about one; delete it |
 | `GET /v1/attachments/{id}/content` | the text as the model gets it, or the picture; `?page=3` for a scanned page |
+| `POST /v1/read {"part": {"type": "attachment", "id": "att_..."}}` | the text of a file, page by page: typed pages as they are, scans and pictures by the reader model. Also with a part of type `file` or `image_url`. `"pages": "2-3"` in the part; `"again": true` reads again |
+| `PUT /v1/attachments/{id}/text {"page", "text"}` | correct what was read; `page` 0 for a picture |
 | `POST /v1/audio/transcriptions` | a form with `file` (WAV, MP3, FLAC), and optionally `language`, `prompt`, `response_format` (`json` or `text`) |
 | `POST /v1/audio/speech {"input", "voice"?, "speed"?, "lang"?}` | a WAV file, at most 4000 characters at a time |
 
 `GET /v1/me` says under `media` what your account can use now. Files work with `/v1/chat/completions`, also with agents and tools, and in background jobs. Tasks,
 batches and stored chats (`/v1/chats`) take text only. Errors: 403 `not_available` = switched off, not allowed, or no model for it; 400 = the file cannot be used, with the reason.
+
+## Steps in a row: a workflow
+
+`examples/workflow.py` shows how to chain models from a program: scan to text, text to fixed fields, a check in plain code that every value is really in the
+text, then a summary. You decide the order and see what each step made. Copy it and change the fields.
+
+```bash
+python examples/workflow.py report.pdf
+```
 
 ## Adding a model that can do more
 

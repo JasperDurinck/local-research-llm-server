@@ -216,9 +216,14 @@ def _url(name):
         return None
 
 
+def _answers(name):
+    """May a request that names no model end up here? Not at a model for speech or for reading scans, which is only loaded to help another one."""
+    return _models().get(name, {}).get("chat", True) is not False and (name != A.settings()["media"]["reader_model"] or name == _config().get("MODEL"))
+
+
 def _primary():
     """The model a request without a known model name goes to: the most recently used loaded one."""
-    names = list(_loaded())
+    names = [n for n in _loaded() if _answers(_base(n))]
     return _base(max(names, key=lambda n: last_used.get(_base(n), 0))) if names else None
 
 
@@ -773,7 +778,7 @@ def _pick(acc, name):
     loaded, real = {_base(i) for i in _loaded()}, [m for m in allowed if m != FAKE]
     if not real:
         return None, _err(403, "no model is available to this account (ask the admin)", "model_not_allowed")
-    return next((m for m in real if m in loaded), real[0]), None
+    return next((m for m in real if m in loaded and _answers(m)), next(filter(_answers, real), real[0])), None
 
 
 def _keep_cap(acc, minutes):
@@ -871,7 +876,7 @@ def abortable(handler):
     non-streamed responses, so a script that timed out would leave the model generating for nobody."""
     async def wrapped(request):
         path = request.url.path
-        cap = Media.max_body() if path == "/v1/chat/completions" else Media.max_bytes() + 2**20 if path.startswith("/v1/audio/") else MAX_BODY
+        cap = Media.max_body() if path in ("/v1/chat/completions", "/v1/read") else Media.max_bytes() + 2**20 if path.startswith("/v1/audio/") else MAX_BODY
         too_big = _err(413, f"the request is larger than {cap // 2**20} MB", "too_large")
         if int(request.headers.get("content-length") or 0) > cap:
             return too_big
@@ -996,7 +1001,7 @@ async def _agent(acc, path, body, names, want, keep, client_id=None, priority=1,
     asked = _typed(body["messages"][-1]) if body["messages"][-1].get("role") == "user" else None
     g, out = _guard(acc, body.pop("guard", None)), None
     try:                                      # files: before the filters, so these see the text of documents
-        body["messages"], want = await Media.prepare(acc, body["messages"], want)
+        body["messages"], want = await Media.prepare(acc, body["messages"], want, client_id, priority)
         if Media.has_images(body["messages"]) and (g and (g["input"] or g["words_input"]) or any(c.get("input", True) for c in A.settings()["checks"])):
             raise Media.CannotDo("a filter for questions is active here, and it cannot read pictures; so pictures cannot be used")
     except ValueError as e:
@@ -1363,7 +1368,7 @@ async def proxy(request):
     guarded = _guard(acc, j.get("guard") if isinstance(j, dict) else None)
     if path == "/v1/chat/completions" and Media.has_parts(j.get("messages")) and ("fit" in j or not (use_tools or guarded or A.settings()["checks"])):     # else _agent does it
         try:
-            j["messages"], want = await Media.prepare(acc, j["messages"], want)
+            j["messages"], want = await Media.prepare(acc, j["messages"], want, request.headers.get("x-client-id"), prio)
         except ValueError as ex:
             return Media._bad(ex)
         body = json.dumps(j).encode()

@@ -13,7 +13,7 @@ import tools as T
 
 SECTIONS = {"version", "config", "access", "sso", "models", "accounts", "tools", "profiles"}
 ENTRY = ("repo", "file", "revision", "sha256", "size_gb", "params", "licence", "ctx", "notes", "reasoning", "chat", "parallel", "ctx_per_slot",
-         "max_tokens", "device", "can", "mmproj", "mmproj_sha256", "mmproj_gb", "cards")
+         "max_tokens", "device", "can", "mmproj", "mmproj_sha256", "mmproj_gb", "cards", "read_prompt")
 
 
 def export():

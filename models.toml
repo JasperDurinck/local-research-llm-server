@@ -5,6 +5,7 @@
 # reasoning = "toggle" (default: thinking on/off) | "effort" (low/medium/high) | "always" (always thinks in chat) | "none".
 # can = what it does besides text: "image" (looks at pictures), "transcribe" (speech to text), "speak" (text to speech). Such a model has a
 # companion file in the same repository: mmproj, mmproj_sha256, mmproj_gb. Here it is stored as models/mmproj-<name>.gguf; without it the model only does text.
+# read_prompt = what a model for reading documents wants to be asked, if it is chosen to read scans for other models (Settings, Files and speech).
 # think_off_ban = token(s) the gateway bans (logit_bias) when thinking is off, for models that think regardless.
 
 ["qwen3.5-0.8b"]
@@ -178,6 +179,25 @@ params = "26B MoE, ~4B active"
 licence = "apache-2.0"
 ctx = 8192
 notes = "hybrid thinking; 13.6 GB file"
+
+["paddleocr-vl-1.8"]
+repo = "PaddlePaddle/PaddleOCR-VL-1.8-GGUF"
+file = "PaddleOCR-VL-1.8-GGUF.gguf"
+revision = "160d75aebaf1c56c6bd3b8b195e14d2a2b9b52a2"
+sha256 = "01583c92c074f87c87b6b79f40097848fdc79c752eb312dd77dfed4af61414ac"
+size_gb = 0.94
+params = "0.9B"
+can = ["image"]
+mmproj = "PaddleOCR-VL-1.8-GGUF-mmproj.gguf"
+mmproj_sha256 = "7562bdda11508e21e988791409a01b2e65a7e7dd97d8ecd5baec475ec76ab567"
+mmproj_gb = 0.88
+licence = "apache-2.0"
+notes = "reads pages and tables for models that cannot see; not for chatting"
+read_prompt = "OCR:"
+reasoning = "none"
+chat = false
+parallel = 1
+ctx_per_slot = 8192
 
 ["qwen3-asr-0.6b"]
 repo = "ggml-org/Qwen3-ASR-0.6B-GGUF"
