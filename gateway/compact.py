@@ -45,12 +45,17 @@ def trim(messages, target, keep=1):
     def light(m):
         m = {k: v for k, v in m.items() if k != "reasoning_content"}
         return {**m, "content": m["content"][:200] + " ...(shortened)"} if m.get("role") == "tool" and len(m.get("content") or "") > 220 else m
-    total = lambda: size(sys_ + sum(old, []) + sum(new, []))
-    if total() > target:
+    flat, long = lambda ts: [m for t in ts for m in t], lambda ms: sum(len(json.dumps(m, ensure_ascii=False)) for m in ms)
+    rest = long(sys_) + long(flat(new))
+    each = [long(t) for t in old]                 # measured once: a long conversation must not keep the server from its other work
+    if (rest + sum(each)) // 3 > target:
         old = [[light(m) for m in t] for t in old]
-    while old and total() > target:
-        old.pop(0)
-    return sys_ + sum(old, []) + sum(new, [])
+        each = [long(t) for t in old]
+    total, at = rest + sum(each), 0
+    while at < len(old) and total // 3 > target:
+        total -= each[at]
+        at += 1
+    return sys_ + flat(old[at:]) + flat(new)
 
 
 def with_summary(sys_, summary):

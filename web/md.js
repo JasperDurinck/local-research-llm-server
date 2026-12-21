@@ -45,7 +45,7 @@ const KW={py:'and as assert async await break class continue def del elif else e
  bash:'sh',sh:'sh',shell:'sh',zsh:'sh',console:'sh',dockerfile:'sh',makefile:'sh',r:'r',sql:'sql',sqlite:'sql',postgresql:'sql',json:'data',yaml:'data',yml:'data',toml:'data',ini:'data'},
  COM={py:'#[^\\n]*',sh:'(?<![^\\s;])#[^\\n]*',r:'#[^\\n]*',data:'(?<![^\\s])#[^\\n]*',js:'//[^\\n]*|/\\*[\\s\\S]*?(?:\\*/|$)',c:'//[^\\n]*|/\\*[\\s\\S]*?(?:\\*/|$)',sql:'--[^\\n]*|/\\*[\\s\\S]*?(?:\\*/|$)'},RE={};
 for(const k in KW)RE[k]=[new RegExp(`(${COM[k]})|(${k==='py'?`"{3}[\\s\\S]*?(?:"{3}|$)|'{3}[\\s\\S]*?(?:'{3}|$)|`:''}"(?:\\\\.|[^"\\\\\\n])*"?|'(?:\\\\.|[^'\\\\\\n])*'?${k==='js'?'|`(?:\\\\[\\s\\S]|[^`\\\\])*`?':''})|(\\b(?:0x[\\da-f]+|\\d[\\d_]*(?:\\.\\d+)?(?:e[+-]?\\d+)?)\\b)|([A-Za-z_]\\w*)`,'gi'),new Set(KW[k].split(' '))];
-function colour(code,lang){const g=LANG[lang.toLowerCase()];if(!g)return esc(code);const [re,kw]=RE[g];let out='',at=0;const put=(c,s)=>`<span class="${c}">${esc(s)}</span>`;
+function colour(code,lang){const k=lang.toLowerCase(),g=Object.hasOwn(LANG,k)&&LANG[k];if(!g)return esc(code);const [re,kw]=RE[g];let out='',at=0;const put=(c,s)=>`<span class="${c}">${esc(s)}</span>`;
   for(const m of code.matchAll(re)){out+=esc(code.slice(at,m.index));at=m.index+m[0].length;out+=m[1]?put('hc',m[0]):m[2]?put('hs',m[0]):m[3]?put('hn',m[0]):kw.has(g==='sql'?m[0].toLowerCase():m[0])?put('hk',m[0]):esc(m[0])}
   return out+esc(code.slice(at))}
 // Cuts a text into [{text}] and [{code, lang}]. A block starts with a line of at least three ` or ~ and ends with such a line, at least as long;

@@ -74,6 +74,31 @@ def _must(acc):
         return must(acc)
 
 
+class TooLarge(Exception):
+    pass
+
+
+SMALL, LARGE = 64 * 2**10, 32 * 2**20
+
+
+def max_body(scope):
+    """How many bytes a request may have. Someone who is not signed in only needs a few, whatever the address."""
+    p = scope["path"]
+    if scope["method"] in ("GET", "HEAD") or p in ("/v1/login", "/v1/register", "/v1/logout"):
+        return SMALL
+    n = dict(scope["headers"]).get(b"content-length", b"")
+    if n.isdigit() and int(n) <= SMALL:
+        return SMALL
+    r = Request(scope)
+    if not (G._account(r) or G.is_master((r.headers.get("authorization") or "").removeprefix("Bearer ") or r.headers.get("x-api-key") or "")):
+        return SMALL
+    if p in G.WITH_FILES:
+        return G.Media.max_body()
+    if p == "/v1/attachments" or p.startswith("/v1/audio/"):
+        return G.Media.max_bytes() + 2**20
+    return LARGE if p.startswith(("/v1/batches", "/v1/tasks/", "/v1/projects/", "/v1/webchats/", "/v1/chats/")) else G.MAX_BODY
+
+
 class Gate:
     """In front of the app: nothing of the API works before someone agreed."""
     def __init__(self, app):
@@ -83,7 +108,30 @@ class Gate:
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
         with D.acting(D.NOBODY):                  # until the sign-in is checked (app._authorized), the database shows nothing of anyone
-            await self._go(scope, receive, send)
+            cap, got, begun = max_body(scope), 0, False
+            too_big = G._err(413, f"the request is larger than {cap / 2**20:.3g} MB", "too_large")
+            if (n := dict(scope["headers"]).get(b"content-length", b"")).isdigit() and int(n) > cap:
+                return await too_big(scope, receive, send)
+
+            async def counted():
+                nonlocal got
+                if got > cap:
+                    raise TooLarge
+                m = await receive()
+                got += len(m.get("body") or b"")
+                if got > cap:
+                    raise TooLarge
+                return m
+
+            async def sending(m):
+                nonlocal begun
+                begun = True
+                await send(m)
+            try:
+                await self._go(scope, counted, sending)
+            except TooLarge:
+                if not begun:
+                    await too_big(scope, receive, send)
 
     async def _go(self, scope, receive, send):
         p = scope.get("path", "")

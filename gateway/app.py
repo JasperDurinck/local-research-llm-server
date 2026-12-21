@@ -16,7 +16,7 @@
 
 Dependencies: starlette, uvicorn, httpx. No psutil: /proc is enough on Linux.
 """
-import asyncio, collections, contextlib, functools, html, json, math, os, re, secrets, shutil, time, tomllib
+import asyncio, collections, contextlib, functools, html, json, math, os, re, secrets, shutil, time, tomllib, weakref
 from pathlib import Path
 
 import httpx
@@ -871,12 +871,25 @@ MAX_BODY = 4 * 2**20
 busy = {}                                # running handler -> account, for the per-account limit
 
 
+WITH_FILES = ("/v1/chat/completions", "/v1/read", "/v1/context", "/v1/compact", "/v1/tokenize", "/v1/apply-template")
+
+
+async def _counted(pieces, key):
+    try:
+        async for x in pieces:
+            yield x
+    finally:
+        busy.pop(key, None)
+        if hasattr(pieces, "aclose"):
+            await pieces.aclose()
+
+
 def abortable(handler):
     """Stop the work when the client disconnects before the response starts. Starlette does not do this for
     non-streamed responses, so a script that timed out would leave the model generating for nobody."""
     async def wrapped(request):
         path = request.url.path
-        cap = Media.max_body() if path in ("/v1/chat/completions", "/v1/read") else Media.max_bytes() + 2**20 if path.startswith("/v1/audio/") else MAX_BODY
+        cap = Media.max_body() if path in WITH_FILES else Media.max_bytes() + 2**20 if path.startswith("/v1/audio/") else MAX_BODY
         too_big = _err(413, f"the request is larger than {cap // 2**20} MB", "too_large")
         if int(request.headers.get("content-length") or 0) > cap:
             return too_big
@@ -892,7 +905,7 @@ def abortable(handler):
         if acc and request.method == "POST" and (e := _over_limit(acc)):
             return e
         key = object()
-        busy[key] = acc["name"] if acc else None
+        busy[key], kept = acc["name"] if acc else None, False
         task = asyncio.ensure_future(handler(request))
         try:
             while not (await asyncio.wait({task}, timeout=1))[0]:
@@ -900,10 +913,16 @@ def abortable(handler):
                     task.cancel()
                     await asyncio.wait({task})
                     return Response(status_code=499)
-            return task.result()
+            r = task.result()
+            if hasattr(r, "body_iterator"):       # an answer that is still being written counts until it is done, or nobody holds it any more
+                r.body_iterator = _counted(r.body_iterator, key)
+                weakref.finalize(r.body_iterator, busy.pop, key, None)
+                kept = True
+            return r
         finally:
             task.cancel()
-            busy.pop(key, None)
+            if not kept:
+                busy.pop(key, None)
     return wrapped
 
 
@@ -931,12 +950,12 @@ def _tool_names(spec, messages, acc):
     out = T.Names(n for n in names if n not in no)
     if auto:                             # which tools only came up in a later question: see T.place
         extra = {**P.custom_tools(acc), **P.agent_tool(acc)}
-        first = set(T.select(spec, texts[:1], extra))
-        known = set(first)
-        out.none_first = bool(out) and not any(n in first for n in out)
+        steps = list(T.growing(spec, texts, extra)) if out else []
+        known = set(steps[0] if steps else ())
+        out.none_first = bool(out) and not any(n in known for n in out)
         if out:
-            for i in range(1, len(texts)):
-                new = [n for n in T.select(spec, texts[:i + 1], extra) if n not in known]
+            for i in range(1, len(steps)):
+                new = [n for n in steps[i] if n not in known]
                 known.update(new)
                 if new := [n for n in new if n in out]:
                     out.late[i] = new
@@ -1009,7 +1028,7 @@ async def _agent(acc, path, body, names, want, keep, client_id=None, priority=1,
         return
     if g:
         try:
-            body["messages"] = Gd.clean_messages(g, body["messages"])
+            body["messages"] = await asyncio.to_thread(Gd.clean_messages, g, body["messages"])
         except Gd.Blocked as e:
             yield _blocked(acc, path, str(e), "question")
             return
@@ -1294,10 +1313,16 @@ async def tool_call(request):
     return JSONResponse(r, status_code=400 if isinstance(r, dict) and set(r) == {"error"} else 200)
 
 
+PASS_ON = re.compile(r"/v1(/[A-Za-z0-9_-]+)+")
+MAX_MESSAGES = 5000
+
+
 async def proxy(request):
     if not _authorized(request):
         return _err(401, "invalid or missing API key", "auth")
     path = "/v1/" + request.path_params["path"]
+    if not PASS_ON.fullmatch(path):           # what goes on to the model server stays below /v1/ there
+        return _err(404, "no such address", "not_found")
     body = await request.body()
     headers = {"Authorization": f"Bearer {BKEY}", "Content-Type": request.headers.get("content-type", "application/json")}
     if request.method == "GET":
@@ -1320,6 +1345,8 @@ async def proxy(request):
             raise ValueError
         if path != "/v1/chat/completions":        # these go on as they are: a file in there would pass unchecked, and an address would be opened
             Media.refuse_parts(j)
+        if isinstance(j.get("messages"), list) and len(j["messages"]) > MAX_MESSAGES:
+            raise ValueError(f"at most {MAX_MESSAGES} messages in one request")
     except ValueError as ex:
         return _err(400, str(ex) if isinstance(j, dict) and str(ex) else "the body must be a JSON object", "bad_request")
     body = json.dumps(j).encode()
@@ -1441,7 +1468,7 @@ async def proxy(request):
     async def gen():
         ttft = None
         timings = usage = None
-        status, err = 200, None
+        status, err, said = 200, None, 0
         buf = b""
         try:
             async for chunk in resp.aiter_raw():
@@ -1457,6 +1484,7 @@ async def proxy(request):
                         continue
                     for c in j.get("choices") or []:
                         _said(rid, (c.get("delta") or {}).get("content") or c.get("text"))
+                    said += bool(j.get("choices"))
                     if ttft is None and j.get("choices"):
                         d = j["choices"][0].get("delta", {})
                         if d.get("content") or d.get("reasoning_content") or d.get("tool_calls"):
@@ -1472,6 +1500,8 @@ async def proxy(request):
                 yield b"data: " + json.dumps({"error": {"message": err, "type": kind, "code": status}}).encode() + b"\n\n"
         finally:
             await resp.aclose()   # closing the upstream stream frees the llama-server slot
+            if not timings and not usage and said:       # cut short: the numbers come with the last piece, so count about what was read and written
+                usage = {"prompt_tokens": len(body) // 4, "completion_tokens": said}
             _finish(rid, status, timings, usage, ttft, err)
 
     return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
@@ -1605,7 +1635,7 @@ async def admin_load(request):
             return _err(400, f"model {name!r} is not on disk; on disk: {', '.join(_models())}", "bad_request")
     else:
         name, e = _pick(acc, j.get("model"))
-        if e:
+        if e := e or Ag_.closed_for(acc["name"]):
             return e
     try:
         await ensure_loaded(name)
@@ -2066,7 +2096,7 @@ app = Starlette(
         Route("/admin/unload", admin_unload, methods=["POST"]), Route("/admin/keepalive", admin_keepalive, methods=["POST"]),
         Route("/admin/cancel", cancel, methods=["POST"]),
         Route("/v1/cancel", cancel, methods=["POST"]),
-        Route("/v1/tools", tools_list), *P.routes, Route("/v1/tools/{name}", tool_call, methods=["POST"]), *Adm.routes, *Auth.routes, *Ctx.routes, *Cmp.routes, *W.routes, *Ag.routes, *B.routes,
+        Route("/v1/tools", tools_list), *P.routes, Route("/v1/tools/{name}", abortable(tool_call), methods=["POST"]), *Adm.routes, *Auth.routes, *Ctx.routes, *Cmp.routes, *W.routes, *Ag.routes, *B.routes,
         Route("/v1/chats", chats, methods=["GET", "POST"]),
         Route("/v1/chats/{cid}", chat_item, methods=["GET", "PATCH", "DELETE"]),
         Route("/v1/chats/{cid}/{action}", abortable(chat_action), methods=["POST"]),

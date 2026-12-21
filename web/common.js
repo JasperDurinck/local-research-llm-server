@@ -34,7 +34,9 @@ const labWord=(kind,ms)=>{const l=kind==='think'?[...LAB.think,OWN[mascotId()]]:
 const LLM={me:null,
  headers:()=>({'Content-Type':'application/json','X-LLM-Web':'1',...(sessionStorage.getItem('llm_view')==='user'?{'X-LLM-View':'user'}:{})}),
  view(on){on?sessionStorage.setItem('llm_view','user'):sessionStorage.removeItem('llm_view');location.href='/'},
- async raw(path,opt={}){const r=await fetch(path,{...opt,headers:{...LLM.headers(),...(opt.headers||{})}});
+ // an id from someone else's chat must not turn one address into another one ("../../admin/..."): browsers resolve the dots before they send
+ safe(p){if(String(p).replace(/[\t\n\r]/g,'').split(/[?#]/)[0].split(/[\/\\]/).some(x=>/^\.{1,2}$/.test(x.replace(/%2e/gi,'.'))))throw new Error('This address is not allowed');return p},
+ async raw(path,opt={}){const r=await fetch(LLM.safe(path),{...opt,headers:{...LLM.headers(),...(opt.headers||{})}});
   if(r.status===401&&LLM.me){location.href='/login?next='+encodeURIComponent(location.pathname+location.hash);throw new Error('signed out')}return r},
  async call(method,path,body){const r=await LLM.raw(path,{method,body:body===undefined?undefined:JSON.stringify(body)});const t=await r.text();let j;try{j=JSON.parse(t)}catch(e){j=t}
   if(!r.ok)throw new Error((j&&j.error&&j.error.message)||'error '+r.status);return j},

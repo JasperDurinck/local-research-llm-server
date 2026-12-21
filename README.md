@@ -197,7 +197,8 @@ a large one, a model can run in several **copies**. People can be put in **group
 
 ## Security
 
-- Accounts cannot read each other's chats, tasks, jobs, profiles or request text, and the admin cannot through the page or API either.
+- Accounts cannot read each other's chats, tasks, jobs, profiles or request text, and there is no page or call that shows them to an admin. An admin who wants to can still get in: by
+  giving an account a new key (that is in the admin log, and the old keys stop working), or as whoever manages the machine.
   Whoever can read the files on the server can read the database, so protect the machine itself.
 - With PostgreSQL, the database itself also keeps people apart: a query without a filter still gives only one's own and shared rows ([docs/DATABASE.md](docs/DATABASE.md)).
 - Keys, passwords and sessions are stored only as hashes. The browser session is a cookie that scripts cannot read.

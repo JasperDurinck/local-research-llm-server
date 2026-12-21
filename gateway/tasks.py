@@ -467,8 +467,14 @@ async def item(request):
         return JSONResponse({"deleted": name})
     try:
         t = check(await G._json(request), acc)
+        if len(json.dumps(t, ensure_ascii=False)) > 2**20:
+            raise ValueError("a task can be at most 1 MB")
+        if not f.exists() and f.parent.exists() and sum(1 for _ in f.parent.glob("*.json")) >= 500:
+            raise ValueError("at most 500 tasks per account; delete some first")
     except ValueError as e:
         return G._err(400, str(e), "bad_request")
+    if (e := G.disk_full()):
+        return e
     f.parent.mkdir(parents=True, exist_ok=True)
     tmp = f.with_suffix(".tmp")
     tmp.write_text(json.dumps(t, indent=1, ensure_ascii=False))

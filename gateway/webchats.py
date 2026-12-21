@@ -15,6 +15,7 @@ import app as G
 import db as D
 
 MAX_PEOPLE = 50
+MAX_CHATS = 5000
 OURS = ("owner", "people", "archived")                   # added when a chat is read, not stored
 
 
@@ -116,7 +117,15 @@ async def webchat(request, acc, j):
         return e
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", wid) or len(json.dumps(j)) > 5_000_000 or not isinstance(j.get("messages"), list):
         raise ValueError("not a conversation, or larger than 5 MB")
+    ids = [f.get("id") for m in j["messages"] if isinstance(m, dict) and isinstance(m.get("files"), list) for f in m["files"] if isinstance(f, dict)]
+    ids += [j["pending"].get("id")] if isinstance(j.get("pending"), dict) else []
+    if any(i is not None and not (isinstance(i, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,80}", i)) for i in ids):       # the pages of others make addresses of them
+        raise ValueError("an id in this chat is not valid")
+    if (e := G.disk_full()):
+        return e
     old = A.item_get(owner, "webchat", wid)
+    if old is None and owner == me and A.db().execute("SELECT COUNT(*) FROM items WHERE account=? AND kind='webchat'", (me,)).fetchone()[0] >= MAX_CHATS:
+        raise ValueError(f"at most {MAX_CHATS} chats per account; delete some first")
     if old is None and owner != me:
         return missing()
     rev = (old or {}).get("rev", 0)

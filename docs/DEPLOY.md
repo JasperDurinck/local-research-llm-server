@@ -46,6 +46,9 @@ The server only listens on the machine itself, on purpose. For colleagues, put a
 ```
 # /etc/caddy/Caddyfile: Caddy gets and renews the certificate by itself
 llm.example.org {
+    request_body {
+        max_size 40MB        # files that people add
+    }
     reverse_proxy 127.0.0.1:8080
 }
 ```

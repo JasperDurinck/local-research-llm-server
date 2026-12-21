@@ -212,9 +212,17 @@ def set_config(changes):
     return config()
 
 
+_toml = (None, {})
+
+
 def models():
     """Effective catalogue: name -> entry. Models added by an admin come after those in models.toml."""
-    cat = tomllib.loads((ROOT / "models.toml").read_text())
+    global _toml
+    f = ROOT / "models.toml"
+    at = f.stat().st_mtime_ns
+    if _toml[0] != at:                            # asked many times per second when people are waiting
+        _toml = (at, tomllib.loads(f.read_text()))
+    cat = {k: dict(v) for k, v in _toml[1].items()}
     for name, o in overrides()["models"].items():
         if name in cat or "file" in o:
             cat[name] = {**cat.get(name, {}), **o}

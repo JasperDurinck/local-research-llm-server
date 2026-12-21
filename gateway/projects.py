@@ -118,9 +118,11 @@ def custom_tools(acc):
         return G.Ag.tools_of(acc)
     hosts = None if G._admin(acc) else A.settings()["tool_hosts"]
     own_ok = G.Pol.of(acc)["own_tools"]
-    out = {}
+    out, mine = {}, A.items(acc["name"], "tool")
     for n, d in visible(acc["name"], "tool").items():
-        if d.get("shared") or hosts is None or own_ok and T.host_of(d["url"]) in hosts:      # removing a host disables its tools
+        # what the admin shares is trusted; an own tool only as far as this person may now: someone can have been an admin when it was made
+        ok = d.get("shared") if n not in mine else own_ok and T.host_of(d["url"]) in (hosts or ()) and not any(str(v).startswith("env:") for v in (d.get("headers") or {}).values())
+        if hosts is None or ok:                    # removing a host disables its tools
             out[n] = T.http_tool(n, d)
     return out
 

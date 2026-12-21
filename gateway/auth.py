@@ -1,6 +1,6 @@
 """Signing in: name + password, API key, or single sign-on (OpenID Connect). The browser gets a session cookie that
 page scripts cannot read; programs send an API key."""
-import asyncio, base64, hashlib, re, secrets, time
+import asyncio, base64, hashlib, hmac, re, secrets, time
 from urllib.parse import urlencode
 
 import httpx
@@ -12,8 +12,11 @@ import app as G
 import config as C
 
 SESSION_DAYS = 30
-failures = {}                     # account name -> times of recent failed sign-ins
-pending = {}                      # SSO state -> (code verifier, time)
+failures = {}                     # (account name, address) -> times of recent sign-ins that did not succeed
+checking = asyncio.Semaphore(2)   # checking a password is slow on purpose
+_seal = secrets.token_bytes(32)   # for the cookie of a single sign-on that is under way
+used = {}                         # sign-ons that came back: each works once
+_provider = {}                    # issuer -> (time, its configuration)
 
 
 def cookie():
@@ -39,8 +42,20 @@ def from_cookie(request):
     return A.session_lookup(c)
 
 
+async def _password(name, pw):
+    row = A.password_row(name)                # the database only from this thread; the slow part in another one
+    return await asyncio.to_thread(A.password_match, row, pw)
+
+
+def _foreign_form(request):
+    """A form on another site can send these types without asking, and would sign someone in to an account of its maker, or out."""
+    return "origin" in request.headers and request.headers.get("content-type", "").split(";")[0].strip().lower() in ("text/plain", "application/x-www-form-urlencoded", "multipart/form-data")
+
+
 async def login(request):
     """POST /v1/login {"name", "password"} or {"key"}: start a browser session."""
+    if _foreign_form(request):
+        return G._err(403, "send JSON", "forbidden")
     j = await G._json(request)
     j = j if isinstance(j, dict) else {}
     if j.get("key"):
@@ -50,23 +65,27 @@ async def login(request):
             return G._err(403, "this key is for a program that talks to one agent; it cannot sign in", "forbidden")
         return session_response(request, acc["name"], {"name": acc["name"], "role": acc["role"]}) if acc else G._err(401, "unknown key", "auth")
     name, pw = str(j.get("name", "")).strip().lower(), str(j.get("password", ""))
-    recent = [t for t in failures.get(name, []) if t > time.time() - 300]
-    if len(recent) >= 5:
+    now, at = time.time(), (name, request.client.host if request.client else "")
+    for k in [k for k, l in failures.items() if l[-1] < now - 300]:
+        del failures[k]
+    here = [t for t in failures.get(at, []) if t > now - 300]
+    if len(here) >= 5 or sum(t > now - 300 for k, l in failures.items() if k[0] == name for t in l) >= 50 or len(failures) >= 10000:      # from this address; from all together
         return G._err(429, "too many failed attempts; wait 5 minutes", "rate_limit")
-    good = await asyncio.to_thread(A.password_ok, name, pw)
+    failures[at] = here + [now]               # counts from the start, so that many at the same time do not slip through
+    async with checking:
+        good = await _password(name, pw)
     if good and A.is_pending(name):
         return G._err(403, "your account is waiting for an admin to approve it", "pending")
     if not good:
-        failures[name] = recent + [time.time()]
-        if len(failures) > 10000:
-            failures.clear()
         return G._err(401, "wrong name or password", "auth")
-    failures.pop(name, None)
+    failures.pop(at, None)
     acc = A.account(name)
     return session_response(request, name, acc)
 
 
 async def logout(request):
+    if _foreign_form(request):
+        return G._err(403, "send JSON", "forbidden")
     A.session_delete(request.cookies.get(cookie(), ""))
     r = JSONResponse({"signed_out": True})
     r.delete_cookie(cookie(), path="/")
@@ -111,7 +130,7 @@ async def password(request):
     name, j = request.state.acc["name"], await G._json(request) or {}
     if name == "admin":
         return G._err(400, "this is the built-in admin (master key); create your own admin account first", "bad_request")
-    if A.has_password(name) and not await asyncio.to_thread(A.password_ok, name, str(j.get("old", ""))):
+    if A.has_password(name) and not await _password(name, str(j.get("old", ""))):
         return G._err(403, "the current password is wrong", "forbidden")
     try:
         A.password_set(name, j.get("new"))
@@ -140,11 +159,19 @@ async def keys(request):
 
 
 # ---------- single sign-on: OpenID Connect, authorization code flow with PKCE ----------
+def _sealed(state, verifier, t):
+    return hmac.new(_seal, f"{state}.{verifier}.{t}".encode(), hashlib.sha256).hexdigest()
+
+
 async def _oidc(s):
+    if (p := _provider.get(s["issuer"])) and p[0] > time.time() - 600:
+        return p[1]
     async with httpx.AsyncClient(timeout=15) as c:
         d = (await c.get(s["issuer"] + "/.well-known/openid-configuration")).raise_for_status().json()
     if d.get("issuer", "").rstrip("/") != s["issuer"]:
         raise ValueError("the provider reports a different issuer")
+    _provider.clear()
+    _provider[s["issuer"]] = (time.time(), d)
     return d
 
 
@@ -160,34 +187,33 @@ async def sso_login(request):
         d = await _oidc(s)
     except (httpx.HTTPError, ValueError, KeyError):
         return _sso_fail("the sign-on provider is not reachable")
-    for k in [k for k, (_, t) in pending.items() if t < time.time() - 600]:
-        del pending[k]
-    if len(pending) > 1000:
-        return _sso_fail("too many sign-ins at the moment")
-    state, verifier = secrets.token_urlsafe(24), secrets.token_urlsafe(48)
-    pending[state] = (verifier, time.time())
+    state, verifier, now = secrets.token_urlsafe(24), secrets.token_urlsafe(48), int(time.time())
     q = {"response_type": "code", "client_id": s["client_id"], "redirect_uri": s["public_url"] + "/sso/callback", "scope": "openid email profile",
          "state": state, "code_challenge_method": "S256",
          "code_challenge": base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()}
     r = RedirectResponse(d["authorization_endpoint"] + ("&" if "?" in d["authorization_endpoint"] else "?") + urlencode(q), status_code=303)
-    r.set_cookie("llm_sso_state", state, max_age=600, httponly=True, samesite="lax", secure=_https(request), path="/sso")
+    r.set_cookie("llm_sso_state", f"{state}.{verifier}.{now}.{_sealed(state, verifier, now)}",      # kept by the browser, so nobody can fill up the server with sign-ins
+                  max_age=600, httponly=True, samesite="lax", secure=_https(request), path="/sso")
     return r
 
 
 async def sso_callback(request):
     s, q = A.settings()["sso"], request.query_params
     state = q.get("state", "")
-    entry = pending.pop(state, None)
-    if not s.get("enabled") or not entry or entry[1] < time.time() - 600 or not secrets.compare_digest(
-            request.cookies.get("llm_sso_state", "").encode(), state.encode()):
+    was, verifier, t, seal = ([*request.cookies.get("llm_sso_state", "").split("."), "", "", "", ""])[:4]
+    if not s.get("enabled") or not state or not secrets.compare_digest(seal.encode(), _sealed(was, verifier, t).encode()) or int(t) < time.time() - 600 or not secrets.compare_digest(
+            was.encode(), state.encode()) or state in used:
         return _sso_fail("the sign-in expired; try again")
+    for k in [k for k, x in used.items() if x < time.time() - 600]:
+        del used[k]
+    used[state] = time.time()
     if not q.get("code"):
         return _sso_fail("the provider refused the sign-in")
     try:
         d = await _oidc(s)
         async with httpx.AsyncClient(timeout=15) as c:
             form = {"grant_type": "authorization_code", "code": q["code"], "redirect_uri": s["public_url"] + "/sso/callback",
-                    "client_id": s["client_id"], "code_verifier": entry[0]}
+                    "client_id": s["client_id"], "code_verifier": verifier}
             if s.get("client_secret"):
                 form["client_secret"] = C.secret(s["client_secret"])
             tok = (await c.post(d["token_endpoint"], data=form)).raise_for_status().json()

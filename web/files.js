@@ -1,7 +1,7 @@
 // Files and speech for the chat: reading pictures and sound in the browser, sending them, and playing answers aloud.
 // A picture is drawn again before it leaves the browser: smaller, and without hidden data such as the place where a photo was taken.
 const Files={
- async send(path,body,type){const {'Content-Type':_,...hd}=LLM.headers(),r=await fetch(path,{method:'POST',headers:type?{...hd,'Content-Type':type}:hd,body});
+ async send(path,body,type){const {'Content-Type':_,...hd}=LLM.headers(),r=await fetch(LLM.safe(path),{method:'POST',headers:type?{...hd,'Content-Type':type}:hd,body});
   if(!r.ok){const j=await r.json().catch(()=>({}));throw new Error(j.error?j.error.message:'error '+r.status)}return r},
  isPicture:f=>/^image\//.test(f.type),
  async picture(f){let b;try{b=await createImageBitmap(f)}catch(e){throw new Error(f.name+': the browser cannot open this picture')}

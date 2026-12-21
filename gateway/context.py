@@ -125,8 +125,8 @@ async def history(request, acc, j):
 
 
 routes = [
-    *[Route("/v1/" + t, helper, methods=["POST"]) for t in TOOLS],
-    Route("/v1/context", context, methods=["POST"]), Route("/v1/chats/{cid}/context", chat_context),
+    *[Route("/v1/" + t, G.abortable(helper), methods=["POST"]) for t in TOOLS],
+    Route("/v1/context", G.abortable(context), methods=["POST"]), Route("/v1/chats/{cid}/context", chat_context),
     Route("/v1/chats/{cid}/messages/{mid:int}", message, methods=["PATCH", "DELETE"]),
     Route("/v1/chats/{cid}/messages", history, methods=["PUT"]),
 ]

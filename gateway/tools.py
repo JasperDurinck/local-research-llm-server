@@ -138,6 +138,8 @@ def calculator(expression):
       {"numbers": {"type": "array", "items": {"type": "number"}, "description": "the values"}},
       keywords="average mean median standard deviation variance statistics spread dataset values std sd")
 def list_statistics(numbers):
+    if len(numbers) > 100_000:
+        raise ToolError("at most 100,000 numbers")
     x = [float(v) for v in numbers]
     if not x:
         raise ToolError("numbers is empty")
@@ -475,6 +477,19 @@ def select(spec, user_texts=(), extra=None):
             raise ValueError(f"unknown tool or set {n!r}; sets: {', '.join(sorted(sets))}; tools: {', '.join(cat)}")
         out += [a for a in add if a not in out]
     return out
+
+
+def growing(spec, user_texts, extra=None):
+    """For "auto": what select() gives after the first question, after the second, and so on, without starting over each time."""
+    always, only, most = [], None, 8
+    if isinstance(spec, dict):
+        always, only = select(spec.get("always"), (), extra), select(spec.get("auto"), (), extra)
+        most = max(8, len(always))
+    out = list(always)
+    for t in user_texts:
+        if len(out) < most:
+            out += [n for n in pick(t, extra, only) if n not in out]
+        yield out[:most]
 
 
 def must_calculate(text, names):

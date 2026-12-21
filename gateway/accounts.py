@@ -398,9 +398,12 @@ def has_password(name):
     return bool(r and r["pw_hash"])
 
 
-def password_ok(name, pw):
+def password_row(name):
+    return db().execute("SELECT pw_hash, disabled FROM accounts WHERE name=?", (name,)).fetchone()
+
+
+def password_match(r, pw):
     """Takes equally long for unknown names, so names cannot be guessed from the timing."""
-    r = db().execute("SELECT pw_hash, disabled FROM accounts WHERE name=?", (name,)).fetchone()
     salt, _, want = ((r["pw_hash"] if r else None) or "00" * 16 + ":").partition(":")
     good = secrets.compare_digest(_scrypt(pw[:200], bytes.fromhex(salt)), want or "-")
     return good and not r["disabled"]
@@ -501,7 +504,8 @@ def delete(name):
     d.execute("DELETE FROM messages WHERE chat IN (SELECT id FROM chats WHERE account=?)", (name,))
     for t in ("chats", "items", "jobs", "keys", "sessions"):
         d.execute(f"DELETE FROM {t} WHERE account=?", (name,))
-    d.execute("UPDATE requests SET request=NULL, response=NULL WHERE account=?", (name,))       # the usage numbers stay
+    # the usage numbers stay, but not under a name that someone else can take
+    d.execute("UPDATE requests SET request=NULL, response=NULL, account=? WHERE account=?", (f"{name} (deleted {time.strftime('%F %H:%M:%S')})", name))
     return d.execute("DELETE FROM accounts WHERE name=?", (name,)).rowcount > 0
 
 
